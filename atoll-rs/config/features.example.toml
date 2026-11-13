@@ -1,0 +1,27 @@
+# Atoll feature switches.
+#
+# Every module of the island can be switched off on its own.
+# `false` stops the module: no threads, no timers, no network.
+# Modules that need another one (lyrics -> media) follow automatically.
+#
+# Example:
+#   weather = false
+#   lyrics = { enabled = false, reason = "I don't use it" }
+
+media = true
+lyrics = true
+weather = true
+timers = true
+notes = true
+clipboard = true
+calendar = true
+system = true
+characters = true
+glass = true
+hotkeys = true
+tray = true
+notifications = false
+command-bar = true
+text-tools = true
+claude-code = true
+opencode = true

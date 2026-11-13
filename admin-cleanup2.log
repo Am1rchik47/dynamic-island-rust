@@ -1,0 +1,25 @@
+﻿DISM StartComponentCleanup завершён, код 0
+DISM: 
+DISM: 
+DISM: [===========                19.0%                          ] 
+DISM: 
+DISM: [===========                20.0%                          ] 
+DISM: 
+DISM: [===========                20.0%                          ] 
+DISM: The operation completed successfully.
+удалён хвост: C:\Program Files\Microsoft Office 15 (8,9 МБ)
+удалён хвост: C:\Program Files\RUXIM (2,2 МБ)
+удалён хвост: C:\ProgramData\главное меню (0 МБ)
+удалён хвост: C:\ProgramData\Документы (0 МБ)
+удалён хвост: C:\ProgramData\Рабочий стол (0 МБ)
+удалён хвост: C:\ProgramData\Шаблоны (0 МБ)
+удалён пустой C:\inetpub (хвост IIS)
+всего удалено UWP-приложений: 0
+TRIM для SSD выполнен (диск C:)
+AmazingService: автозапуск -> Вручную
+NTFS: обновление времени доступа отключено (снижает износ SSD)
+корзина очищена
+полное сканирование запущено в фоне
+свободно на C: 131,9 ГБ
+Defender: антивирус=True, сигнатуры=13.11.2026 10:41:16
+угроз в истории: 0

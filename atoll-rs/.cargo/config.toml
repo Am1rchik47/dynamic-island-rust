@@ -1,0 +1,13 @@
+# Rust's own linker (lld) is used instead of the MinGW one.
+#
+# Two reasons:
+#   * lld understands paths with letters outside the ASCII range, so the
+#     project also builds in a folder like "C:\Users\me\Проект";
+#   * no C compiler has to be installed on the machine.
+#
+# The bundled MinGW tools (gcc, dlltool) are still found through the
+# toolchain, so `cargo build` works right after `rustup toolchain install`.
+
+[target.x86_64-pc-windows-gnu]
+linker = "rust-lld.exe"
+rustflags = ["-C", "linker-flavor=ld.lld"]

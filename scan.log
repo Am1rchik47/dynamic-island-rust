@@ -1,0 +1,3 @@
+Scan starting...
+[Failed][0x8050111c] Учетные записи пользователей для \\%1
+CmdTool: Failed with hr = 0x8050111c. Check C:\Users\wenst\AppData\Local\Temp\MpCmdRun.log for more information

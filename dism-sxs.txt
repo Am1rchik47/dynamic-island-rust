@@ -1,0 +1,10 @@
+
+Deployment Image Servicing and Management tool
+Version: 10.0.19041.3636
+
+Image Version: 10.0.19045.6466
+
+[===========                19.0%                          ] 
+[===========                20.0%                          ] 
+[===========                20.0%                          ] 
+The operation completed successfully.
