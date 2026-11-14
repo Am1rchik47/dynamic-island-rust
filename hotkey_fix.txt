@@ -1,0 +1,6 @@
+// The issues with hotkeys:
+// 1. Alt+Space is a reserved Windows hotkey for task switching
+// 2. The Record hotkey is defined but not registered
+
+// Fix 1: Remove the Alt+Space hotkey from being registered
+// Fix 2: Either register or remove the Record hotkey
