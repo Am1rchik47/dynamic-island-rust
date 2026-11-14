@@ -7,7 +7,7 @@ use crate::features::{FeatureId, FeatureSet};
 use crate::paths;
 
 /// A reminder shown on the island when its time comes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reminder {
     pub title: String,
     /// Minutes from now, resolved when the reminder is created.

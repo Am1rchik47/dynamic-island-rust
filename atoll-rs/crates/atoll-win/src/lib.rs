@@ -6,6 +6,7 @@ pub mod error;
 pub mod hotkey;
 pub mod http;
 pub mod http_client;
+pub mod screenshot;
 pub mod smtc;
 pub mod stats;
 pub mod system;

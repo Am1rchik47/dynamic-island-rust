@@ -62,7 +62,10 @@ pub enum FeatureId {
 
 impl FeatureId {
     /// Every known module, in the order the settings page lists them.
-    pub const ALL: [FeatureId; 17] = [
+    ///
+    /// The shared bridge comes last: it is not a module of its own, it is the
+    /// piece both AI modules talk through.
+    pub const ALL: [FeatureId; 18] = [
         FeatureId::Media,
         FeatureId::Lyrics,
         FeatureId::Weather,
@@ -80,6 +83,7 @@ impl FeatureId {
         FeatureId::TextTools,
         FeatureId::ClaudeCode,
         FeatureId::OpenCode,
+        FeatureId::AiBridge,
     ];
 
     /// The cargo feature that compiles this module into the binary.

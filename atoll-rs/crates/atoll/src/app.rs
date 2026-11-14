@@ -48,15 +48,67 @@ pub enum Action {
     CopyClipboard(usize),
     /// Forget the clipboard history.
     ClearClipboard,
+    /// Throw a note away.
+    DeleteNote(usize),
+    /// Throw a reminder away.
+    DeleteReminder(usize),
+    /// Pause or continue the music.
+    MediaPlayPause,
+    /// The next song.
+    MediaNext,
+    /// The song before this one.
+    MediaPrevious,
+    /// Take a picture of the screen.
+    Screenshot,
     /// Install or remove the OpenCode plugin.
     ToggleOpenCode,
     /// Install or remove the Claude Code hooks.
     ToggleClaude,
     /// Switch a module on or off.
     ToggleFeature(FeatureId),
+    /// Switch between the dark and the light theme.
+    ToggleTheme,
+    /// Switch the frosted glass on or off.
+    ToggleGlass,
+    /// Choose the next character of the pill.
+    CycleCharacter,
+    /// Choose the next language.
+    CycleLanguage,
+    /// Write the name of the city.
+    EditCity,
+    /// Keep the city that was written.
+    SaveCity,
+    /// Choose the next frame rate.
+    CycleFps,
+    /// Switch the lively character on or off.
+    ToggleReactive,
+    /// Switch hiding in fullscreen games on or off.
+    ToggleHideFullscreen,
+    /// Open the command bar.
+    OpenCommandBar,
+    /// Close the command bar.
+    CloseCommandBar,
+    /// Run the command that is picked.
+    RunCommand,
+    /// Run the command with this number.
+    RunCommandAt(usize),
+    /// Pick the command above.
+    CommandUp,
+    /// Pick the command below.
+    CommandDown,
     /// Do nothing, but eat the click.
     None,
 }
+
+/// The key codes the island listens to.
+///
+/// They are the same numbers Windows uses, so the platform crate does not
+/// have to translate them.
+pub const KEY_BACK: u32 = 0x08;
+pub const KEY_RETURN: u32 = 0x0D;
+pub const KEY_ESCAPE: u32 = 0x1B;
+pub const KEY_UP: u32 = 0x26;
+pub const KEY_DOWN: u32 = 0x28;
 
 /// A place on the island that does something when it is clicked.
 #[derive(Debug, Clone)]
@@ -92,6 +144,8 @@ pub struct State {
     pub hits: Vec<HitArea>,
     /// The last time the mouse was over the island.
     pub last_hover: Instant,
+    /// The command bar, when it is open.
+    pub command_bar: Option<CommandBar>,
 }
 
 /// What the user is writing.
@@ -101,6 +155,8 @@ pub enum InputKind {
     Note,
     /// A reminder for the calendar page.
     Reminder,
+    /// The name of the city for the weather.
+    City,
 }
 
 /// The text the user is writing.
@@ -108,6 +164,26 @@ pub enum InputKind {
 pub struct Input {
     pub kind: InputKind,
     pub text: String,
+}
+
+/// The command bar: a field where the user types what they want to do.
+#[derive(Debug, Clone, Default)]
+pub struct CommandBar {
+    /// What the user has typed so far.
+    pub query: String,
+    /// The number of the command that is picked.
+    pub selected: usize,
+}
+
+/// One thing the user can pick in the command bar.
+#[derive(Debug, Clone)]
+pub struct Command {
+    /// The name of the command.
+    pub title: String,
+    /// A short explanation under the name.
+    pub hint: String,
+    /// What the command does.
+    pub action: Action,
 }
 
 impl Default for State {
@@ -126,6 +202,7 @@ impl Default for State {
             input: None,
             hits: Vec::new(),
             last_hover: Instant::now(),
+            command_bar: None,
         }
     }
 }
@@ -143,8 +220,8 @@ pub struct App {
     last_weather: Instant,
     /// When the lyrics were asked for the last time.
     last_lyrics: Instant,
-    /// When the weather was asked for.
-    weather_asked: bool,
+    /// The reminders as they were the last time they were written to the disk.
+    saved_reminders: Vec<atoll_core::settings::Reminder>,
 }
 
 impl App {
@@ -170,9 +247,15 @@ impl App {
             media: None,
             last_weather: Instant::now() - std::time::Duration::from_secs(600),
             last_lyrics: Instant::now() - std::time::Duration::from_secs(600),
-            weather_asked: false,
+            saved_reminders: Vec::new(),
         };
         app.start_media();
+        app.load_reminders();
+        // The switch file is written on the first start, so the user can see
+        // every module and change it without hunting for the file.
+        if !paths::features_file().exists() {
+            app.save_features();
+        }
         app
     }
 
@@ -218,6 +301,36 @@ impl App {
         paths::ensure_dir(path.parent().unwrap());
         let file = features::snapshot(&self.features);
         let _ = std::fs::write(&path, file.to_toml());
+    }
+
+    /// Put the reminders of the settings file into the calendar.
+    fn load_reminders(&mut self) {
+        let Some(calendar) = self.modules.calendar.as_mut() else {
+            return;
+        };
+        if !calendar.reminders.is_empty() {
+            self.saved_reminders = calendar.reminders.clone();
+            return;
+        }
+        calendar.reminders = self.settings.reminders.clone();
+        calendar.reminders.sort_by_key(|r| r.at);
+        self.saved_reminders = calendar.reminders.clone();
+    }
+
+    /// Write the reminders back to the settings file when they changed.
+    ///
+    /// Without this the reminders would be gone the next time the island
+    /// starts.
+    fn save_reminders(&mut self) {
+        let Some(calendar) = self.modules.calendar.as_ref() else {
+            return;
+        };
+        if calendar.reminders == self.saved_reminders {
+            return;
+        }
+        self.saved_reminders = calendar.reminders.clone();
+        self.settings.reminders = calendar.reminders.clone();
+        let _ = self.settings.save();
     }
 
     /// Show a short message on the island.
@@ -292,6 +405,7 @@ impl App {
                 self.say(title);
             }
         }
+        self.save_reminders();
 
         // The system numbers.
         if let Some(system) = self.modules.system.as_mut() {
@@ -347,11 +461,9 @@ impl App {
         if city.is_empty() {
             return;
         }
-        self.weather_asked = true;
         if let Some(net) = self.modules.net.as_ref() {
             net.request(modules::net::Job::Weather(city));
-        }
-    }
+        }    }
 
     /// Take the answers of the worker.
     fn take_network_answers(&mut self) {
@@ -479,6 +591,11 @@ impl App {
                                 }
                             }
                         }
+                        InputKind::City => {
+                            // The city is kept by its own action.
+                            self.state.input = Some(input);
+                            self.do_action(Action::SaveCity);
+                        }
                     }
                 }
             }
@@ -494,6 +611,44 @@ impl App {
             Action::ClearClipboard => {
                 if let Some(clipboard) = self.modules.clipboard.as_mut() {
                     clipboard.clear();
+                }
+            }
+            Action::DeleteNote(index) => {
+                if let Some(notes) = self.modules.notes.as_mut() {
+                    notes.remove(index);
+                }
+            }
+            Action::DeleteReminder(index) => {
+                if let Some(calendar) = self.modules.calendar.as_mut() {
+                    calendar.remove(index);
+                }
+            }
+            Action::MediaPlayPause => {
+                if let Some(media) = self.media.as_mut() {
+                    media.toggle_play_pause();
+                }
+            }
+            Action::MediaNext => {
+                if let Some(media) = self.media.as_mut() {
+                    media.next();
+                }
+            }
+            Action::MediaPrevious => {
+                if let Some(media) = self.media.as_mut() {
+                    media.previous();
+                }
+            }
+            Action::Screenshot => {
+                let path = self.take_screenshot();
+                match path {
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        self.say(format!("{} · {}", self.loc.t("common.saved"), name));
+                    }
+                    Err(e) => self.say(e),
                 }
             }
             Action::ToggleOpenCode => {
@@ -537,7 +692,231 @@ impl App {
                 let on = !self.features.is_enabled(id);
                 self.set_feature(id, on);
             }
+            Action::ToggleTheme => {
+                self.settings.dark_theme = !self.settings.dark_theme;
+                let _ = self.settings.save();
+            }
+            Action::ToggleGlass => {
+                self.settings.glass = !self.settings.glass;
+                let _ = self.settings.save();
+            }
+            Action::CycleCharacter => {
+                const CHARACTERS: [&str; 3] = ["eyes", "claude", "opencode"];
+                let index = CHARACTERS
+                    .iter()
+                    .position(|c| *c == self.settings.character)
+                    .unwrap_or(0);
+                self.settings.character = CHARACTERS[(index + 1) % CHARACTERS.len()].to_string();
+                let _ = self.settings.save();
+            }
+            Action::CycleLanguage => {
+                let languages = atoll_core::i18n::LANGUAGES;
+                let index = languages
+                    .iter()
+                    .position(|(code, _)| *code == self.loc.lang())
+                    .unwrap_or(0);
+                let (code, _) = languages[(index + 1) % languages.len()];
+                self.settings.language = code.to_string();
+                self.loc = Loc::new(code);
+                let _ = self.settings.save();
+            }
+            Action::EditCity => {
+                self.state.input = Some(Input {
+                    kind: InputKind::City,
+                    text: self.settings.city.clone(),
+                });
+            }
+            Action::SaveCity => {
+                let input = self.state.input.take();
+                if let Some(input) = input {
+                    self.settings.city = input.text.trim().to_string();
+                    let _ = self.settings.save();
+                    // The weather is asked for again with the new city.
+                    self.last_weather = Instant::now() - std::time::Duration::from_secs(600);
+                    self.ask_for_weather();
+                }
+            }
+            Action::CycleFps => {
+                const RATES: [u32; 4] = [0, 30, 60, 120];
+                let index = RATES
+                    .iter()
+                    .position(|rate| *rate == self.settings.fps)
+                    .unwrap_or(2);
+                self.settings.fps = RATES[(index + 1) % RATES.len()];
+                let _ = self.settings.save();
+            }
+            Action::ToggleReactive => {
+                self.settings.reactive = !self.settings.reactive;
+                let _ = self.settings.save();
+            }
+            Action::ToggleHideFullscreen => {
+                self.settings.hide_in_fullscreen = !self.settings.hide_in_fullscreen;
+                let _ = self.settings.save();
+            }
+            Action::OpenCommandBar => {
+                self.state.expanded = true;
+                self.state.command_bar = Some(CommandBar::default());
+            }
+            Action::CloseCommandBar => {
+                self.state.command_bar = None;
+            }
+            Action::RunCommand => {
+                self.run_command();
+            }
+            Action::RunCommandAt(index) => {
+                self.run_command_at(index);
+            }
+            Action::CommandUp => {
+                let count = self.matching_commands().len();
+                if count > 0 {
+                    let bar = self.state.command_bar.as_mut().unwrap();
+                    bar.selected = (bar.selected + count - 1) % count;
+                }
+            }
+            Action::CommandDown => {
+                let count = self.matching_commands().len();
+                if count > 0 {
+                    let bar = self.state.command_bar.as_mut().unwrap();
+                    bar.selected = (bar.selected + 1) % count;
+                }
+            }
         }
+    }
+
+    /// Open the command bar.
+    pub fn open_command_bar(&mut self) {
+        self.do_action(Action::OpenCommandBar);
+    }
+
+    /// Every command the island knows, in the order they are shown.
+    pub fn all_commands(&self) -> Vec<Command> {
+        let mut commands = Vec::new();
+        for page in self.visible_pages() {
+            commands.push(Command {
+                title: self.loc.t(page.title_key()),
+                hint: self.loc.t("command.open_page"),
+                action: Action::SetPage(page),
+            });
+        }
+        commands.push(Command {
+            title: self.loc.t("command.theme"),
+            hint: self.loc.t("command.theme_hint"),
+            action: Action::ToggleTheme,
+        });
+        commands.push(Command {
+            title: self.loc.t("command.glass"),
+            hint: self.loc.t("command.glass_hint"),
+            action: Action::ToggleGlass,
+        });
+        commands.push(Command {
+            title: self.loc.t("command.character"),
+            hint: self.loc.t("command.character_hint"),
+            action: Action::CycleCharacter,
+        });
+        commands.push(Command {
+            title: self.loc.t("command.screenshot"),
+            hint: self.loc.t("command.screenshot_hint"),
+            action: Action::Screenshot,
+        });
+        commands.push(Command {
+            title: self.loc.t("command.clear_clipboard"),
+            hint: self.loc.t("command.clear_clipboard_hint"),
+            action: Action::ClearClipboard,
+        });
+        commands
+    }
+
+    /// The commands that match what the user typed.
+    pub fn matching_commands(&self) -> Vec<Command> {
+        let Some(bar) = self.state.command_bar.as_ref() else {
+            return Vec::new();
+        };
+        let query = bar.query.trim().to_lowercase();
+        let all = self.all_commands();
+        if query.is_empty() {
+            return all;
+        }
+        all.into_iter()
+            .filter(|command| {
+                command.title.to_lowercase().contains(&query)
+                    || command.hint.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    /// Run the command that is picked in the command bar.
+    pub fn run_command(&mut self) {
+        let commands = self.matching_commands();
+        let Some(bar) = self.state.command_bar.as_ref() else {
+            return;
+        };
+        let Some(command) = commands.get(bar.selected).cloned() else {
+            return;
+        };
+        self.state.command_bar = None;
+        self.do_action(command.action);
+    }
+
+    /// Run the command with the given number.
+    pub fn run_command_at(&mut self, index: usize) {
+        let commands = self.matching_commands();
+        let Some(command) = commands.get(index).cloned() else {
+            return;
+        };
+        self.state.command_bar = None;
+        self.do_action(command.action);
+    }
+
+    /// A character was typed.
+    pub fn on_char(&mut self, ch: char) {
+        if let Some(bar) = self.state.command_bar.as_mut() {
+            bar.query.push(ch);
+            bar.selected = 0;
+            return;
+        }
+        if let Some(input) = self.state.input.as_mut() {
+            input.text.push(ch);
+        }
+    }
+
+    /// A key was pressed. Returns `true` when the island used the key.
+    pub fn on_key(&mut self, key: u32) -> bool {
+        // The command bar takes every key while it is open.
+        if self.state.command_bar.is_some() {
+            match key {
+                KEY_RETURN => self.do_action(Action::RunCommand),
+                KEY_ESCAPE => self.do_action(Action::CloseCommandBar),
+                KEY_BACK => {
+                    if let Some(bar) = self.state.command_bar.as_mut() {
+                        bar.query.pop();
+                        bar.selected = 0;
+                    }
+                }
+                KEY_UP => self.do_action(Action::CommandUp),
+                KEY_DOWN => self.do_action(Action::CommandDown),
+                _ => return false,
+            }
+            return true;
+        }
+
+        let Some(input) = self.state.input.as_mut() else {
+            return false;
+        };
+        match key {
+            KEY_RETURN => {
+                let action = match input.kind {
+                    InputKind::City => Action::SaveCity,
+                    _ => Action::SaveNote,
+                };
+                self.do_action(action);
+            }
+            KEY_ESCAPE => self.do_action(Action::CancelNote),
+            KEY_BACK => {
+                input.text.pop();
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Answer the permission request that is on top.
@@ -561,6 +940,12 @@ impl App {
     #[allow(dead_code)]
     pub fn agents(&self) -> Option<&AgentHub> {
         self.modules.agents.as_ref()
+    }
+
+    /// Take a picture of the screen and put it into the pictures folder.
+    fn take_screenshot(&mut self) -> Result<std::path::PathBuf, String> {
+        atoll_win::screenshot::save_to_pictures()
+            .map_err(|e| e.to_string())
     }
 
     /// The clock.

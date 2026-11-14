@@ -217,14 +217,13 @@ pub fn register_class() -> Result<()> {
         wc.hbrBackground = HBRUSH(
             windows::Win32::Graphics::Gdi::GetStockObject(GET_STOCK_OBJECT_FLAGS(5)).0,
         );
+        let result = RegisterClassW(&wc);
         if result == 0 {
             let err = windows::Win32::Foundation::GetLastError();
-            eprintln!("[atoll] RegisterClassW error: {}", err);
+            eprintln!("[atoll] RegisterClassW error: {err:?}");
             if err != windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS {
                 return Err(win_err("RegisterClassW"));
             }
-        } else {
-            eprintln!("[atoll] RegisterClassW succeeded");
         }
     }
     Ok(())

@@ -149,6 +149,31 @@ impl Canvas {
         }
     }
 
+    /// Fill a shape given by its points.
+    pub fn fill_polygon(&mut self, points: &[(f32, f32)], color: Rgba) {
+        if points.len() < 3 {
+            return;
+        }
+        let mut path = PathBuilder::new();
+        path.move_to(points[0].0, points[0].1);
+        for point in &points[1..] {
+            path.line_to(point.0, point.1);
+        }
+        path.close();
+        let mut paint = Paint::default();
+        paint.set_color(color.to_skia());
+        paint.anti_alias = true;
+        if let Some(path) = path.finish() {
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
     /// A soft shadow under the island.
     pub fn shadow(&mut self, rect: Rect, radius: f32, spread: f32, color: Rgba) {
         // A few rounded rectangles with a falling alpha look like a blur.

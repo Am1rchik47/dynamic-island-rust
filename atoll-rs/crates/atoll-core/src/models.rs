@@ -292,13 +292,29 @@ impl LocalTime {
 }
 
 /// The offset of the local time zone from UTC, in seconds.
+///
+/// The core does not know about Windows, so the platform crate tells it where
+/// the machine's time zone is. Until that happens the offset is zero and the
+/// clock shows UTC.
 pub fn local_utc_offset_seconds() -> i64 {
-    // Windows keeps the offset in the time zone registry; the platform crate
-    // overrides this with the exact value. The fallback is UTC.
-    std::env::var("ATOLL_UTC_OFFSET")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+    // An explicit value in the environment wins; it is handy for tests and for
+    // people who travel.
+    if let Ok(value) = std::env::var("ATOLL_UTC_OFFSET") {
+        if let Ok(seconds) = value.parse() {
+            return seconds;
+        }
+    }
+    UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The offset the platform crate reported.
+static UTC_OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Tell the core where the machine's time zone is.
+///
+/// The offset is the difference between the local time and UTC, in seconds.
+pub fn set_utc_offset_seconds(seconds: i64) {
+    UTC_OFFSET.store(seconds, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Days since the epoch to a civil date (Howard Hinnant's algorithm).

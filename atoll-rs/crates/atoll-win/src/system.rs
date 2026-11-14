@@ -13,12 +13,11 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
 use windows::Win32::System::Threading::{
     CreateProcessW, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION,
     STARTUPINFOW,
 };
-use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowTextW,
 };
@@ -101,15 +100,33 @@ pub fn battery() -> Option<(f32, bool)> {
 }
 
 /// The offset of the local time zone from UTC, in seconds.
+///
+/// The offset is worked out from the two clocks of Windows: the local time and
+/// the UTC time. That way the summer time is counted in without any rules.
 pub fn utc_offset_seconds() -> i64 {
     unsafe {
-        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
-        if GetTimeZoneInformation(&mut tz) == 0 {
-            return 0;
-        }
-        // The bias is in minutes and counts the other way round.
-        -(tz.Bias as i64 * 60)
+        let local = GetLocalTime();
+        let utc = GetSystemTime();
+        seconds_of_day(&local) - seconds_of_day(&utc)
     }
+}
+
+/// A point in time as the number of seconds since the epoch.
+fn seconds_of_day(time: &SYSTEMTIME) -> i64 {
+    let days = days_from_civil(time.wYear as i64, time.wMonth as u32, time.wDay as u32);
+    days * 86_400 + time.wHour as i64 * 3_600 + time.wMinute as i64 * 60 + time.wSecond as i64
+}
+
+/// The number of days between the epoch and a date (Howard Hinnant's method).
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let month = month as i64;
+    let day = day as i64;
+    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// The current local date and time.

@@ -120,12 +120,15 @@ fn draw_pill(app: &mut App, canvas: &mut Canvas, theme: &Theme, width: u32, _hei
     canvas.fill_round_rect(pill, 28.0, theme.background);
 
     // The character on the left.
-    let character_size = 40.0;
-    let character = Rect::new(pill.x + 10.0, pill.y + 9.0, character_size, character_size);
-    draw_character(app, canvas, theme, character);
+    let mut x = pill.x + 14.0;
+    if app.features.is_enabled(FeatureId::Characters) {
+        let character_size = 40.0;
+        let character = Rect::new(pill.x + 10.0, pill.y + 9.0, character_size, character_size);
+        draw_character(app, canvas, theme, character);
+        x = character.right() + 12.0;
+    }
 
     // The clock.
-    let mut x = character.right() + 12.0;
     let clock_width = canvas.text_at(&clock, x, pill.y + 16.0, 26.0, theme.text, FontWeight::Bold);
     x += clock_width;
 
@@ -214,8 +217,25 @@ fn draw_panel(app: &mut App, canvas: &mut Canvas, theme: &Theme, width: u32, hei
     }
 
     // The character on the right of the header.
-    let character = Rect::new(header.right() - 46.0, header.y + 6.0, 40.0, 40.0);
-    draw_character(app, canvas, theme, character);
+    if app.features.is_enabled(FeatureId::Characters) {
+        let character = Rect::new(header.right() - 46.0, header.y + 6.0, 40.0, 40.0);
+        draw_character(app, canvas, theme, character);
+    }
+
+    // A message the island wants to show, whatever page is open.
+    if let Some((text, _)) = app.state.message.as_ref() {
+        let width = canvas.measure(&clip(text, 40), 12.0, FontWeight::Regular);
+        let bubble = Rect::new(header.right() - 60.0 - width, dot_y - 11.0, width + 16.0, 22.0);
+        canvas.fill_round_rect(bubble, 11.0, theme.accent.with_alpha(60));
+        canvas.text_at(
+            &clip(text, 40),
+            bubble.x + 8.0,
+            bubble.y + 5.0,
+            12.0,
+            theme.accent,
+            FontWeight::Regular,
+        );
+    }
 
     // The body, with the name of the page above it.
     let title = app.loc.t(app.state.page.title_key());
@@ -356,6 +376,79 @@ fn draw_music(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) {
                 FontWeight::Regular,
             );
         }
+    }
+
+    // The buttons of the player.
+    let size = 32.0;
+    let gap = 16.0;
+    let start = body.center().0 - (size * 3.0 + gap * 2.0) / 2.0;
+    let button_y = body.bottom() - size - 6.0;
+    let previous = Rect::new(start, button_y, size, size);
+    let play = Rect::new(start + size + gap, button_y, size, size);
+    let next = Rect::new(start + (size + gap) * 2.0, button_y, size, size);
+
+    canvas.fill_circle(play.center().0, play.center().1, 18.0, theme.accent.with_alpha(55));
+    draw_play_icon(canvas, theme, play, media.playing);
+    draw_step_icon(canvas, theme, previous, false);
+    draw_step_icon(canvas, theme, next, true);
+
+    app.state.hits.push(HitArea {
+        rect: previous,
+        action: Action::MediaPrevious,
+        page: Some(Page::Music),
+    });
+    app.state.hits.push(HitArea {
+        rect: play,
+        action: Action::MediaPlayPause,
+        page: Some(Page::Music),
+    });
+    app.state.hits.push(HitArea {
+        rect: next,
+        action: Action::MediaNext,
+        page: Some(Page::Music),
+    });
+}
+
+/// The triangle of the play button, or the two bars of the pause button.
+fn draw_play_icon(canvas: &mut Canvas, theme: &Theme, rect: Rect, playing: bool) {
+    if playing {
+        canvas.fill_round_rect(Rect::new(rect.x + 10.0, rect.y + 8.0, 4.0, 16.0), 2.0, theme.text);
+        canvas.fill_round_rect(Rect::new(rect.x + 18.0, rect.y + 8.0, 4.0, 16.0), 2.0, theme.text);
+    } else {
+        canvas.fill_polygon(
+            &[
+                (rect.x + 10.0, rect.y + 7.0),
+                (rect.x + 24.0, rect.y + 16.0),
+                (rect.x + 10.0, rect.y + 25.0),
+            ],
+            theme.text,
+        );
+    }
+}
+
+/// The button that skips a song: a triangle and a bar.
+fn draw_step_icon(canvas: &mut Canvas, theme: &Theme, rect: Rect, forward: bool) {
+    let color = theme.dim;
+    if forward {
+        canvas.fill_polygon(
+            &[
+                (rect.x + 8.0, rect.y + 8.0),
+                (rect.x + 20.0, rect.y + 16.0),
+                (rect.x + 8.0, rect.y + 24.0),
+            ],
+            color,
+        );
+        canvas.fill_round_rect(Rect::new(rect.x + 22.0, rect.y + 8.0, 3.0, 16.0), 1.5, color);
+    } else {
+        canvas.fill_polygon(
+            &[
+                (rect.x + 24.0, rect.y + 8.0),
+                (rect.x + 12.0, rect.y + 16.0),
+                (rect.x + 24.0, rect.y + 24.0),
+            ],
+            color,
+        );
+        canvas.fill_round_rect(Rect::new(rect.x + 7.0, rect.y + 8.0, 3.0, 16.0), 1.5, color);
     }
 }
 
@@ -649,18 +742,32 @@ fn draw_notes(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) {
         return;
     }
     let mut y = body.y;
-    for item in items.iter() {
+    for (index, item) in items.iter().enumerate() {
         if y > field.y - 20.0 {
             break;
         }
         canvas.text_at(
-            &clip(&item.text.replace('\n', " "), 52),
+            &clip(&item.text.replace('\n', " "), 46),
             body.x,
             y,
             14.0,
             theme.text,
             FontWeight::Regular,
         );
+        let remove = Rect::new(body.right() - 24.0, y - 4.0, 24.0, 24.0);
+        canvas.text_at(
+            "×",
+            remove.x + 6.0,
+            remove.y + 2.0,
+            15.0,
+            theme.dim.with_alpha(160),
+            FontWeight::Regular,
+        );
+        app.state.hits.push(HitArea {
+            rect: remove,
+            action: Action::DeleteNote(index),
+            page: Some(Page::Notes),
+        });
         y += 28.0;
     }
 }
@@ -727,11 +834,11 @@ fn draw_calendar(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
         return;
     }
     let mut y = body.y;
-    for (title, minutes) in upcoming {
+    for (index, (title, minutes)) in upcoming.iter().enumerate() {
         if y > field.y - 20.0 {
             break;
         }
-        let when = if minutes < 60 {
+        let when = if *minutes < 60 {
             format!("in {minutes} min")
         } else {
             format!("in {} h", minutes / 60)
@@ -747,12 +854,26 @@ fn draw_calendar(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
         let width = canvas.measure(&when, 13.0, FontWeight::Regular);
         canvas.text_at(
             &when,
-            body.right() - width,
+            body.right() - width - 30.0,
             y + 1.0,
             13.0,
             theme.dim,
             FontWeight::Regular,
         );
+        let remove = Rect::new(body.right() - 24.0, y - 4.0, 24.0, 24.0);
+        canvas.text_at(
+            "×",
+            remove.x + 6.0,
+            remove.y + 2.0,
+            15.0,
+            theme.dim.with_alpha(160),
+            FontWeight::Regular,
+        );
+        app.state.hits.push(HitArea {
+            rect: remove,
+            action: Action::DeleteReminder(index),
+            page: Some(Page::Calendar),
+        });
         y += 28.0;
     }
 }
@@ -853,17 +974,165 @@ fn draw_system(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) {
     }
 }
 
-/// The settings page. This is where the modules are switched on and off.
+/// The settings page. The look of the island at the top, the modules below.
 fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) {
+    let mut y = body.y;
+
+    // ---- the look ----------------------------------------------------
+    let look = app.loc.t("settings.look");
     canvas.text_at(
-        &app.loc.t("features.hint"),
+        &look,
         body.x,
-        body.y,
+        y,
         12.0,
         theme.dim.with_alpha(170),
         FontWeight::Regular,
     );
-    let mut y = body.y + 24.0;
+    y += 20.0;
+
+    let column = body.w / 2.0 - 6.0;
+    let on = app.loc.t("common.on");
+    let off = app.loc.t("common.off");
+    let flag = |value: bool| if value { on.clone() } else { off.clone() };
+
+    let theme_name = app.loc.t(if app.settings.dark_theme {
+        "settings.theme.dark"
+    } else {
+        "settings.theme.light"
+    });
+    let character = app.loc.t(&format!("character.{}", app.settings.character));
+    let language = atoll_core::i18n::LANGUAGES
+        .iter()
+        .find(|(code, _)| *code == app.loc.lang())
+        .map(|(_, name)| name.to_string())
+        .unwrap_or_else(|| app.loc.lang().to_string());
+    let fps = if app.settings.fps == 0 {
+        "∞".to_string()
+    } else {
+        app.settings.fps.to_string()
+    };
+
+    let mut row = y;
+    for column_index in 0..2 {
+        let x = body.x + column_index as f32 * (body.w / 2.0);
+        let mut line = row;
+        if column_index == 0 {
+            let name = app.loc.t("settings.theme");
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &theme_name, Action::ToggleTheme,
+            );
+            line += 28.0;
+            let name = app.loc.t("settings.glass");
+            let value = flag(app.settings.glass);
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &value, Action::ToggleGlass,
+            );
+            line += 28.0;
+            let name = app.loc.t("settings.character");
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &character, Action::CycleCharacter,
+            );
+            line += 28.0;
+            let name = app.loc.t("settings.reactive");
+            let value = flag(app.settings.reactive);
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &value, Action::ToggleReactive,
+            );
+        } else {
+            let name = app.loc.t("settings.language");
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &language, Action::CycleLanguage,
+            );
+            line += 28.0;
+            let name = app.loc.t("settings.fps");
+            draw_setting_row(
+                app, canvas, theme, x, line, column, &name, &fps, Action::CycleFps,
+            );
+            line += 28.0;
+            let name = app.loc.t("settings.hide_fullscreen");
+            let value = flag(app.settings.hide_in_fullscreen);
+            draw_setting_row(
+                app,
+                canvas,
+                theme,
+                x,
+                line,
+                column,
+                &name,
+                &value,
+                Action::ToggleHideFullscreen,
+            );
+            line += 28.0;
+            // The city is written, so it gets a field of its own.
+            let writing = app
+                .state
+                .input
+                .as_ref()
+                .map(|input| input.kind == crate::app::InputKind::City)
+                .unwrap_or(false);
+            let name = app.loc.t("settings.city");
+            if writing {
+                let text = app
+                    .state
+                    .input
+                    .as_ref()
+                    .map(|input| input.text.clone())
+                    .unwrap_or_default();
+                let field = Rect::new(x, line, column, 26.0);
+                canvas.fill_round_rect(field, 8.0, theme.surface);
+                canvas.text_at(
+                    &clip(&text, 20),
+                    field.x + 8.0,
+                    field.y + 6.0,
+                    13.0,
+                    theme.text,
+                    FontWeight::Regular,
+                );
+                let width = canvas.measure(&clip(&text, 20), 13.0, FontWeight::Regular);
+                canvas.fill_circle(field.x + 12.0 + width, field.y + 13.0, 1.5, theme.accent);
+                let save = Rect::new(field.right() - 56.0, field.y + 2.0, 52.0, 22.0);
+                draw_button(canvas, theme, save, &app.loc.t("common.save"), true);
+                app.state.hits.push(HitArea {
+                    rect: save,
+                    action: Action::SaveCity,
+                    page: Some(Page::Settings),
+                });
+            } else {
+                let value = if app.settings.city.is_empty() {
+                    "—".to_string()
+                } else {
+                    app.settings.city.clone()
+                };
+                draw_setting_row(
+                    app, canvas, theme, x, line, column, &name, &value, Action::EditCity,
+                );
+            }
+        }
+    }
+    y = row + 28.0 * 4.0 + 14.0;
+
+    // ---- the modules --------------------------------------------------
+    let modules = app.loc.t("settings.modules");
+    canvas.text_at(
+        &modules,
+        body.x,
+        y,
+        12.0,
+        theme.dim.with_alpha(170),
+        FontWeight::Regular,
+    );
+    let hint = app.loc.t("features.reload_hint");
+    let hint_width = canvas.measure(&hint, 11.0, FontWeight::Regular);
+    canvas.text_at(
+        &hint,
+        body.right() - hint_width,
+        y,
+        11.0,
+        theme.dim.with_alpha(140),
+        FontWeight::Regular,
+    );
+    y += 20.0;
+
     let mut column = 0;
     for id in atoll_core::features::FeatureId::ALL {
         let enabled = app.features.is_enabled(id);
@@ -875,14 +1144,14 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
             body.x + column as f32 * (body.w / 2.0),
             y,
             body.w / 2.0 - 8.0,
-            30.0,
+            26.0,
         );
 
         // The little switch.
-        let knob = Rect::new(cell.x, cell.y + 6.0, 34.0, 18.0);
+        let knob = Rect::new(cell.x, cell.y + 4.0, 30.0, 16.0);
         canvas.fill_round_rect(
             knob,
-            9.0,
+            8.0,
             if enabled {
                 theme.accent
             } else {
@@ -890,11 +1159,11 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
             },
         );
         let knob_x = if enabled {
-            knob.right() - 9.0
+            knob.right() - 8.0
         } else {
-            knob.x + 9.0
+            knob.x + 8.0
         };
-        canvas.fill_circle(knob_x, knob.center().1, 7.0, theme.background);
+        canvas.fill_circle(knob_x, knob.center().1, 6.0, theme.background);
 
         let text_color = if enabled {
             theme.text
@@ -904,8 +1173,8 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
         canvas.text_at(
             &clip(&title, 16),
             knob.right() + 8.0,
-            cell.y + 8.0,
-            13.0,
+            cell.y + 2.0,
+            12.0,
             text_color,
             FontWeight::Regular,
         );
@@ -914,25 +1183,28 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
             canvas.text_at(
                 &app.loc.t("feature.off_at_build"),
                 knob.right() + 8.0,
-                cell.y + 8.0,
-                10.0,
+                cell.y + 14.0,
+                9.0,
                 theme.dim.with_alpha(120),
                 FontWeight::Regular,
             );
         } else if let Some(blocked) = blocked {
-            let text = app.loc.tf("feature.blocked_by", &[&app.loc.t(&format!("feature.{}", blocked.as_str()))]);
+            let text = app.loc.tf(
+                "feature.blocked_by",
+                &[&app.loc.t(&format!("feature.{}", blocked.as_str()))],
+            );
             canvas.text_at(
-                &clip(&text, 20),
+                &clip(&text, 22),
                 knob.right() + 8.0,
-                cell.y + 8.0,
-                10.0,
+                cell.y + 14.0,
+                9.0,
                 theme.dim.with_alpha(150),
                 FontWeight::Regular,
             );
         }
 
         app.state.hits.push(HitArea {
-            rect: Rect::new(cell.x, cell.y, cell.w, 26.0),
+            rect: Rect::new(cell.x, cell.y, cell.w, 24.0),
             action: Action::ToggleFeature(id),
             page: Some(Page::Settings),
         });
@@ -940,9 +1212,38 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
         column += 1;
         if column == 2 {
             column = 0;
-            y += 34.0;
+            y += 28.0;
         }
     }
+}
+
+/// One line of the settings: the name on the left, the value on the right.
+fn draw_setting_row(
+    app: &mut App,
+    canvas: &mut Canvas,
+    theme: &Theme,
+    x: f32,
+    y: f32,
+    width: f32,
+    name: &str,
+    value: &str,
+    action: Action,
+) {
+    canvas.text_at(name, x, y + 4.0, 13.0, theme.dim, FontWeight::Regular);
+    let text_width = canvas.measure(value, 13.0, FontWeight::Regular);
+    canvas.text_at(
+        value,
+        x + width - text_width,
+        y + 4.0,
+        13.0,
+        theme.text,
+        FontWeight::Regular,
+    );
+    app.state.hits.push(HitArea {
+        rect: Rect::new(x, y, width, 26.0),
+        action,
+        page: Some(Page::Settings),
+    });
 }
 
 /// The agents page: OpenCode and Claude Code.

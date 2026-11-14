@@ -46,6 +46,10 @@ fn main() {
         return;
     }
 
+    // The core does not know about Windows, so it is told where the time zone
+    // of the machine is. Without this the clock would show UTC.
+    atoll_core::models::set_utc_offset_seconds(atoll_win::system::utc_offset_seconds());
+
     let app = Arc::new(Mutex::new(App::new()));
     // The window is made first, the message handler needs its handle.
     let handle: Arc<Mutex<Option<WindowHandle>>> = Arc::new(Mutex::new(None));
@@ -67,7 +71,6 @@ fn main() {
     for hotkey in [
         Hotkey::Toggle,
         Hotkey::Screenshot,
-        Hotkey::Record,
         Hotkey::Theme,
         Hotkey::Command,
     ] {
@@ -146,6 +149,18 @@ fn handle_message(
                 let x = lparam.0 as u16 as f32;
                 let y = (lparam.0 >> 16) as u16 as f32;
                 guard.on_mouse_move(x, y);
+                // Windows only sends the "the mouse left" message when the app
+                // asks for it.
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+                };
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                let _ = TrackMouseEvent(&mut track);
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
@@ -169,7 +184,14 @@ fn handle_message(
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.state.input.is_some() {
                     match wparam.0 as u16 {
-                        key if key == VK_RETURN.0 => guard.do_action(app::Action::SaveNote),
+                        key if key == VK_RETURN.0 => {
+                            // Enter keeps what was written.
+                            let action = match guard.state.input.as_ref().map(|i| i.kind) {
+                                Some(app::InputKind::City) => app::Action::SaveCity,
+                                _ => app::Action::SaveNote,
+                            };
+                            guard.do_action(action);
+                        }
                         key if key == VK_ESCAPE.0 => guard.do_action(app::Action::CancelNote),
                         8 => {
                             // The backspace.
@@ -188,11 +210,12 @@ fn handle_message(
                     let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
                     match hotkey {
                         Hotkey::Toggle => guard.do_action(app::Action::ToggleExpand),
+                        Hotkey::Screenshot => guard.do_action(app::Action::Screenshot),
                         Hotkey::Theme => {
                             guard.settings.dark_theme = !guard.settings.dark_theme;
                             let _ = guard.settings.save();
                         }
-                        Hotkey::Command => guard.do_action(app::Action::SetPage(Page::Home)),
+                        Hotkey::Command => guard.do_action(app::Action::OpenCommandBar),
                         _ => {}
                     }
                     draw(&mut guard, handle);
@@ -203,9 +226,13 @@ fn handle_message(
                 let event = if msg == WM_TRAY_MENU {
                     TrayEvent::Menu
                 } else {
-                    match lparam.0 as u32 {
+                    // The icon tells Windows that it uses version 4 of the
+                    // callback: the event is in the low word of the message
+                    // and the id of the icon in the high word.
+                    let code = (lparam.0 as u32) & 0xFFFF;
+                    match code {
                         WM_LBUTTONDBLCLK | WM_LBUTTONUP => TrayEvent::Click,
-                        WM_RBUTTONUP => TrayEvent::Menu,
+                        WM_RBUTTONUP | WM_CONTEXTMENU => TrayEvent::Menu,
                         _ => return LRESULT(0),
                     }
                 };
@@ -235,10 +262,26 @@ fn on_tray(
             draw(&mut guard, handle);
         }
         TrayEvent::Menu => {
+            // The menu is a separate loop, so the lock must not be held while
+            // it is open: the timer would wait for the very lock that is
+            // taken.
+            let (show, hide, settings, exit) = {
+                let guard = app.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    guard.loc.t("menu.show"),
+                    guard.loc.t("menu.hide"),
+                    guard.loc.t("menu.settings"),
+                    guard.loc.t("menu.exit"),
+                )
+            };
+            let visible = {
+                let guard = app.lock().unwrap_or_else(|e| e.into_inner());
+                guard.state.expanded
+            };
             let items: [(u16, &str); 3] = [
-                (1, "Показать"),
-                (2, "Настройки"),
-                (3, "Выход"),
+                (1, if visible { hide.as_str() } else { show.as_str() }),
+                (2, settings.as_str()),
+                (3, exit.as_str()),
             ];
             if let Some(choice) = atoll_win::tray::TrayIcon::show_menu(&items) {
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
