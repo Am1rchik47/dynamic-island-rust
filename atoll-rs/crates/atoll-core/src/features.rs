@@ -296,10 +296,22 @@ impl FeatureSet {
 }
 
 /// The on-disk shape of `features.toml`.
+///
+/// The switches sit at the top level, one `name = value` per line, the way the
+/// example file in `config/` is written:
+///
+/// ```toml
+/// media = true
+/// notifications = false
+/// ```
+///
+/// `flatten` is what makes the flat file work: without it the keys would be
+/// read as unknown fields of the struct and every switch would silently fall
+/// back to its default.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FeatureFile {
     /// Module name to switch.
-    #[serde(default)]
+    #[serde(default, flatten)]
     pub features: BTreeMap<String, FeatureEntry>,
 }
 

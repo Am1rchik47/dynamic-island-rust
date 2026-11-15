@@ -9,7 +9,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, GetForegroundWindow, IDI_APPLICATION, MF_STRING,
+    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_STRING,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
 };
 
@@ -76,7 +76,7 @@ impl TrayIcon {
     /// Show a small menu under the mouse and return the chosen item.
     ///
     /// The items are `(id, text)` pairs; `None` means the user closed the menu.
-    pub fn show_menu(items: &[(u16, &str)]) -> Option<u16> {
+    pub fn show_menu(owner: HWND, items: &[(u16, &str)]) -> Option<u16> {
         unsafe {
             let menu = CreatePopupMenu().ok()?;
             for (id, text) in items {
@@ -86,15 +86,17 @@ impl TrayIcon {
             }
             let mut point = POINT { x: 0, y: 0 };
             let _ = GetCursorPos(&mut point);
-            // The menu must be in the foreground to close properly.
-            let _ = SetForegroundWindow(GetForegroundWindow());
+            // The menu closes as soon as the user clicks somewhere else, but
+            // only when its owner is the foreground window. The window in
+            // front is not necessarily ours, so the island is asked for.
+            let _ = SetForegroundWindow(owner);
             let command = TrackPopupMenu(
                 menu,
                 TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                 point.x,
                 point.y,
                 0,
-                None,
+                owner,
                 None,
             );
             let _ = DestroyMenu(menu);

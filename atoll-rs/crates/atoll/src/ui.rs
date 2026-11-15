@@ -27,7 +27,6 @@ pub struct Theme {
     pub dim: Rgba,
     pub accent: Rgba,
     pub glow: Rgba,
-    pub dark: bool,
 }
 
 impl Theme {
@@ -43,7 +42,6 @@ impl Theme {
                 dim: Rgba::rgb(150, 150, 162),
                 accent: Rgba::rgb(120, 170, 255),
                 glow: Rgba::rgba(120, 170, 255, 70),
-                dark: true,
             }
         } else {
             Theme {
@@ -53,7 +51,6 @@ impl Theme {
                 dim: Rgba::rgb(110, 110, 122),
                 accent: Rgba::rgb(40, 110, 220),
                 glow: Rgba::rgba(40, 110, 220, 60),
-                dark: false,
             }
         }
     }
@@ -255,6 +252,12 @@ fn draw_panel(app: &mut App, canvas: &mut Canvas, theme: &Theme, width: u32, hei
     );
     let body = Rect::new(body.x, body.y + 22.0, body.w, body.h - 22.0);
 
+    // The command bar takes the body over while it is open.
+    if app.state.command_bar.is_some() {
+        draw_command_bar(app, canvas, theme, body);
+        return;
+    }
+
     match app.state.page {
         Page::Home => draw_home(app, canvas, theme, body),
         Page::Music => draw_music(app, canvas, theme, body),
@@ -266,6 +269,95 @@ fn draw_panel(app: &mut App, canvas: &mut Canvas, theme: &Theme, width: u32, hei
         Page::System => draw_system(app, canvas, theme, body),
         Page::Settings => draw_settings(app, canvas, theme, body),
         Page::Agents => draw_agents(app, canvas, theme, body),
+    }
+}
+
+/// The command bar: what the user typed and the commands that match it.
+fn draw_command_bar(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) {
+    let commands = app.matching_commands();
+    let query = app
+        .state
+        .command_bar
+        .as_ref()
+        .map(|bar| bar.query.clone())
+        .unwrap_or_default();
+
+    // The field.
+    let field = Rect::new(body.x, body.y, body.w, 38.0);
+    canvas.fill_round_rect(field, 12.0, theme.surface);
+    let shown = if query.is_empty() {
+        app.loc.t("command.title")
+    } else {
+        query.clone()
+    };
+    let color = if query.is_empty() { theme.dim } else { theme.text };
+    canvas.text_at(&shown, field.x + 12.0, field.y + 10.0, 14.0, color, FontWeight::Regular);
+
+    // A small mark where the next letter goes.
+    if !query.is_empty() {
+        let width = canvas.measure(&query, 14.0, FontWeight::Regular);
+        let caret = Rect::new(field.x + 13.0 + width, field.y + 10.0, 1.5, 17.0);
+        canvas.fill_rect(caret, theme.accent);
+    }
+
+    // The commands.
+    let mut y = field.bottom() + 10.0;
+    let row_height = 38.0;
+    let selected = app
+        .state
+        .command_bar
+        .as_ref()
+        .map(|bar| bar.selected.min(commands.len().saturating_sub(1)))
+        .unwrap_or(0);
+
+    if commands.is_empty() {
+        canvas.text_at(
+            &app.loc.t("command.nothing"),
+            body.x + 6.0,
+            y + 8.0,
+            13.0,
+            theme.dim,
+            FontWeight::Regular,
+        );
+        return;
+    }
+
+    for (index, command) in commands.iter().enumerate() {
+        if y + row_height > body.bottom() {
+            break;
+        }
+        let row = Rect::new(body.x, y, body.w, row_height);
+        if index == selected {
+            canvas.fill_round_rect(row, 10.0, theme.accent.with_alpha(40));
+            canvas.fill_round_rect(
+                Rect::new(row.x, row.y + 8.0, 3.0, row.h - 16.0),
+                1.5,
+                theme.accent,
+            );
+        }
+        let name_color = if index == selected { theme.text } else { theme.text.with_alpha(200) };
+        canvas.text_at(
+            &clip(&command.title, 34),
+            row.x + 14.0,
+            row.y + 5.0,
+            13.5,
+            name_color,
+            FontWeight::Bold,
+        );
+        canvas.text_at(
+            &clip(&command.hint, 46),
+            row.x + 14.0,
+            row.y + 21.0,
+            10.5,
+            theme.dim,
+            FontWeight::Regular,
+        );
+        app.state.hits.push(HitArea {
+            rect: row,
+            action: Action::RunCommandAt(index),
+            page: None,
+        });
+        y += row_height;
     }
 }
 
@@ -1012,7 +1104,7 @@ fn draw_settings(app: &mut App, canvas: &mut Canvas, theme: &Theme, body: Rect) 
         app.settings.fps.to_string()
     };
 
-    let mut row = y;
+    let row = y;
     for column_index in 0..2 {
         let x = body.x + column_index as f32 * (body.w / 2.0);
         let mut line = row;

@@ -12,7 +12,6 @@ mod draw;
 mod modules;
 mod ui;
 
-use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
 use atoll_core::models::Page;
@@ -86,26 +85,48 @@ fn main() {
     #[cfg(feature = "tray")]
     let _tray = atoll_win::tray::TrayIcon::new(window.hwnd(), "Atoll").ok();
 
-    // Show the island.
+    // Show the island and put it back on top once. The z-order is kept by the
+    // window style; raising it on every frame would cost a repaint each time.
+    let hwnd = window.hwnd();
     window.handle().set_visible(true);
+    window.handle().keep_topmost();
 
     // The first frame.
     {
         let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
-        draw(&mut guard, &handle);
+        draw(&mut guard, &handle, hwnd);
     }
     unsafe {
-        windows::Win32::UI::WindowsAndMessaging::SetTimer(window.hwnd(), TIMER_ID, TICK_MS, None);
+        windows::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, TIMER_ID, TICK_MS, None);
     }
 
     // The message loop.
+    //
+    // GetMessageW hands back 0 for WM_QUIT and -1 when it failed. Testing the
+    // result as a boolean keeps looping on the error, which is a way to spin
+    // a whole core for ever; only a positive result means there is a message.
     unsafe {
         let mut message: windows::Win32::UI::WindowsAndMessaging::MSG = std::mem::zeroed();
-        while windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut message, None, 0, 0).as_bool()
-        {
+        loop {
+            let read =
+                windows::Win32::UI::WindowsAndMessaging::GetMessageW(&mut message, None, 0, 0);
+            if read.0 <= 0 {
+                break;
+            }
             let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&message);
             let _ = windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&message);
         }
+    }
+
+    // The shortcuts belong to Windows again before the process goes away.
+    #[cfg(feature = "hotkeys")]
+    for hotkey in [
+        Hotkey::Toggle,
+        Hotkey::Screenshot,
+        Hotkey::Theme,
+        Hotkey::Command,
+    ] {
+        atoll_win::hotkey::unregister(hwnd, hotkey);
     }
 }
 
@@ -126,7 +147,12 @@ fn handle_message(
             WM_TIMER if wparam.0 == TIMER_ID => {
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
                 guard.tick();
-                draw(&mut guard, handle);
+                // The island is a clock: between the moments the user touches
+                // it, one frame a second is enough. While the mouse is over it
+                // the character moves, so every tick is drawn.
+                if guard.state.hover || timer_draw_due() {
+                    draw(&mut guard, handle, hwnd);
+                }
                 LRESULT(0)
             }
             WM_LBUTTONDOWN => {
@@ -141,7 +167,7 @@ fn handle_message(
                 let x = lparam.0 as u16 as f32;
                 let y = (lparam.0 >> 16) as u16 as f32;
                 guard.on_click(x, y);
-                draw(&mut guard, handle);
+                draw(&mut guard, handle, hwnd);
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -150,58 +176,45 @@ fn handle_message(
                 let y = (lparam.0 >> 16) as u16 as f32;
                 guard.on_mouse_move(x, y);
                 // Windows only sends the "the mouse left" message when the app
-                // asks for it.
-                use windows::Win32::UI::Input::KeyboardAndMouse::{
-                    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-                };
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                let _ = TrackMouseEvent(&mut track);
+                // asks for it, and one request is enough for as long as the
+                // pointer stays inside.
+                if !guard.tracking_mouse {
+                    guard.tracking_mouse = true;
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+                    };
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut track);
+                }
+                draw(&mut guard, handle, hwnd);
                 LRESULT(0)
             }
             WM_MOUSELEAVE => {
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
+                guard.tracking_mouse = false;
                 guard.on_mouse_leave();
+                draw(&mut guard, handle, hwnd);
                 LRESULT(0)
             }
             WM_CHAR => {
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(input) = guard.state.input.as_mut() {
-                    let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
-                    if ch >= ' ' && !ch.is_control() {
-                        input.text.push(ch);
-                    }
-                    draw(&mut guard, handle);
+                let ch = char::from_u32(wparam.0 as u32).unwrap_or('\0');
+                if ch >= ' ' && !ch.is_control() && guard.on_char(ch) {
+                    draw(&mut guard, handle, hwnd);
                 }
                 LRESULT(0)
             }
             WM_KEYDOWN => {
-                use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.state.input.is_some() {
-                    match wparam.0 as u16 {
-                        key if key == VK_RETURN.0 => {
-                            // Enter keeps what was written.
-                            let action = match guard.state.input.as_ref().map(|i| i.kind) {
-                                Some(app::InputKind::City) => app::Action::SaveCity,
-                                _ => app::Action::SaveNote,
-                            };
-                            guard.do_action(action);
-                        }
-                        key if key == VK_ESCAPE.0 => guard.do_action(app::Action::CancelNote),
-                        8 => {
-                            // The backspace.
-                            if let Some(input) = guard.state.input.as_mut() {
-                                input.text.pop();
-                            }
-                        }
-                        _ => {}
-                    }
-                    draw(&mut guard, handle);
+                // The command bar and the text field are both driven from here,
+                // so the bar answers the arrow keys and Enter as well.
+                if guard.on_key(wparam.0 as u16 as u32) {
+                    draw(&mut guard, handle, hwnd);
                 }
                 LRESULT(0)
             }
@@ -216,9 +229,8 @@ fn handle_message(
                             let _ = guard.settings.save();
                         }
                         Hotkey::Command => guard.do_action(app::Action::OpenCommandBar),
-                        _ => {}
                     }
-                    draw(&mut guard, handle);
+                    draw(&mut guard, handle, hwnd);
                 }
                 LRESULT(0)
             }
@@ -236,7 +248,7 @@ fn handle_message(
                         _ => return LRESULT(0),
                     }
                 };
-                on_tray(app, handle, event);
+                on_tray(app, handle, hwnd, event);
                 LRESULT(0)
             }
             WM_CLIPBOARD_MSG => LRESULT(0),
@@ -253,37 +265,35 @@ fn handle_message(
 fn on_tray(
     app: &Arc<Mutex<App>>,
     handle: &Arc<Mutex<Option<WindowHandle>>>,
+    hwnd: windows::Win32::Foundation::HWND,
     event: TrayEvent,
 ) {
     match event {
         TrayEvent::Click => {
             let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
             guard.do_action(app::Action::ToggleExpand);
-            draw(&mut guard, handle);
+            draw(&mut guard, handle, hwnd);
         }
         TrayEvent::Menu => {
             // The menu is a separate loop, so the lock must not be held while
             // it is open: the timer would wait for the very lock that is
             // taken.
-            let (show, hide, settings, exit) = {
+            let (show, hide, settings, exit, visible) = {
                 let guard = app.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     guard.loc.t("menu.show"),
                     guard.loc.t("menu.hide"),
                     guard.loc.t("menu.settings"),
                     guard.loc.t("menu.exit"),
+                    guard.state.expanded,
                 )
-            };
-            let visible = {
-                let guard = app.lock().unwrap_or_else(|e| e.into_inner());
-                guard.state.expanded
             };
             let items: [(u16, &str); 3] = [
                 (1, if visible { hide.as_str() } else { show.as_str() }),
                 (2, settings.as_str()),
                 (3, exit.as_str()),
             ];
-            if let Some(choice) = atoll_win::tray::TrayIcon::show_menu(&items) {
+            if let Some(choice) = atoll_win::tray::TrayIcon::show_menu(hwnd, &items) {
                 let mut guard = app.lock().unwrap_or_else(|e| e.into_inner());
                 match choice {
                     1 => guard.do_action(app::Action::ToggleExpand),
@@ -295,23 +305,66 @@ fn on_tray(
                     },
                     _ => {}
                 }
-                draw(&mut guard, handle);
+                draw(&mut guard, handle, hwnd);
             }
         }
     }
 }
 
 /// Draw the island and put it on the screen.
-fn draw(app: &mut App, handle: &Arc<Mutex<Option<WindowHandle>>>) {
+///
+/// A frame that is the same as the one before is not pushed to Windows: the
+/// tick runs many times a second and the island is still most of the time, so
+/// pushing every frame would keep a core busy for nothing.
+fn draw(
+    app: &mut App,
+    handle: &Arc<Mutex<Option<WindowHandle>>>,
+    hwnd: windows::Win32::Foundation::HWND,
+) {
     let (width, height) = island_size(app);
     let mut canvas = draw::Canvas::new(width as u32, height as u32);
     ui::draw(app, &mut canvas, width as u32, height as u32);
     let pixels = canvas.to_bgra();
 
-    let (x, y) = island_position(app, width, height);
+    let (x, y) = island_position(app, width, height, hwnd);
+
+    let mut last = LAST_FRAME.lock().unwrap_or_else(|e| e.into_inner());
+    if last.0 == pixels && last.1 == x && last.2 == y {
+        return;
+    }
+    // The buffer is reused, so an unchanged size does not allocate a new one
+    // for every frame.
+    last.0.clear();
+    last.0.extend_from_slice(&pixels);
+    last.1 = x;
+    last.2 = y;
+
     let guard = handle.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(handle) = guard.as_ref() {
         let _ = handle.present(&pixels, width as u32, height as u32, x, y);
+    }
+}
+
+/// The frame that is on the screen right now.
+static LAST_FRAME: std::sync::Mutex<(Vec<u8>, i32, i32)> =
+    std::sync::Mutex::new((Vec::new(), 0, 0));
+
+/// Whether the timer is allowed to draw now.
+///
+/// The timer wakes up about thirty times a second, but nothing on the island
+/// changes that often unless the mouse is over it: the clock, the timers and
+/// the weather all move at a second or slower.
+fn timer_draw_due() -> bool {
+    static LAST_DRAW: std::sync::Mutex<Option<std::time::Instant>> =
+        std::sync::Mutex::new(None);
+    let mut last = LAST_DRAW.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    match *last {
+        Some(when) if now.duration_since(when) < std::time::Duration::from_millis(950) => false,
+        _ => {
+            *last = Some(now);
+            true
+        }
     }
 }
 
@@ -328,8 +381,13 @@ fn island_size(app: &App) -> (i32, i32) {
 }
 
 /// Where the island sits on the screen.
-fn island_position(app: &App, width: i32, _height: i32) -> (i32, i32) {
-    let work = atoll_win::system::work_area(window_hwnd());
+fn island_position(
+    app: &App,
+    width: i32,
+    _height: i32,
+    hwnd: windows::Win32::Foundation::HWND,
+) -> (i32, i32) {
+    let work = atoll_win::system::work_area(hwnd);
     let (left, top, right, _) = work.unwrap_or((0, 0, 1920, 1080));
     let center = app
         .settings
@@ -344,31 +402,6 @@ fn island_position(app: &App, width: i32, _height: i32) -> (i32, i32) {
         .unwrap_or(top + ui::MARGIN as i32);
     (x, y)
 }
-
-/// The window handle of the island, needed for a few Windows calls.
-fn window_hwnd() -> windows::Win32::Foundation::HWND {
-    use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-    // The island is the only window of the app, so it is easy to find.
-    unsafe extern "system" fn find(
-        hwnd: HWND,
-        _lparam: LPARAM,
-    ) -> BOOL {
-        let mut buf = [0u16; 128];
-        let n = windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut buf);
-        if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "AtollIslandWindow" {
-            ISLAND.store(hwnd.0 as usize, std::sync::atomic::Ordering::Relaxed);
-            return BOOL(0);
-        }
-        BOOL(1)
-    }
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(Some(find), LPARAM(0));
-        HWND(ISLAND.load(std::sync::atomic::Ordering::Relaxed) as *mut c_void)
-    }
-}
-
-/// Where the island's window is remembered.
-static ISLAND: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Print the list of modules and whether they are in this build.
 fn list_features() {

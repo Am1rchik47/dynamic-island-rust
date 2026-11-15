@@ -5,6 +5,7 @@
 //! that is handed to the window.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use fontdue::Font;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
@@ -87,15 +88,16 @@ impl Rect {
 #[allow(dead_code)]
 pub struct Canvas {
     pub pixmap: Pixmap,
-    fonts: Fonts,
 }
 
+// The primitives below are the drawing vocabulary of the island; not every
+// one of them is used by the pages that exist today.
+#[allow(dead_code)]
 impl Canvas {
     /// A blank picture of the given size.
     pub fn new(width: u32, height: u32) -> Canvas {
         Canvas {
             pixmap: Pixmap::new(width.max(1), height.max(1)).expect("the picture is too big"),
-            fonts: Fonts::new(),
         }
     }
 
@@ -220,7 +222,7 @@ impl Canvas {
         color: Rgba,
         weight: FontWeight,
     ) -> f32 {
-        let width = self.fonts.measure(text, size, weight);
+        let width = self.measure(text, size, weight);
         self.text_at(text, x - width / 2.0, y, size, color, weight)
     }
 
@@ -234,22 +236,28 @@ impl Canvas {
         color: Rgba,
         weight: FontWeight,
     ) -> f32 {
-        let glyphs = self.fonts.shape(text, size, weight);
-        let baseline = y + self.fonts.ascent(size, weight);
+        // The fonts are loaded once for the whole run. They used to be read and
+        // parsed again for every frame, which cost more than the drawing
+        // itself and made the island lag behind the mouse.
+        let mut fonts = fonts();
+        let glyphs = fonts.shape(text, size, weight);
+        let baseline = y + fonts.ascent(size, weight);
+        let width = fonts.measure(text, size, weight);
+        drop(fonts);
         for glyph in glyphs {
             self.blit(&glyph, x, baseline, color);
         }
-        self.fonts.measure(text, size, weight)
+        width
     }
 
     /// How wide a piece of text is.
     pub fn measure(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
-        self.fonts.measure(text, size, weight)
+        fonts().measure(text, size, weight)
     }
 
     /// How tall a piece of text is.
     pub fn line_height(&self, size: f32, weight: FontWeight) -> f32 {
-        self.fonts.line_height(size, weight)
+        fonts().line_height(size, weight)
     }
 
     /// Put one glyph into the picture.
@@ -361,7 +369,7 @@ struct ShapedGlyph {
     coverage: Vec<u8>,
 }
 
-/// The system fonts.
+/// The system fonts, loaded once for the whole process.
 struct Fonts {
     faces: Vec<Font>,
     /// Which face belongs to which weight.
@@ -369,6 +377,15 @@ struct Fonts {
     bold: usize,
     /// A cache of the shaped strings.
     cache: HashMap<(String, u32, FontWeight), Vec<ShapedGlyph>>,
+}
+
+/// The fonts, read from the disk the first time text is drawn.
+static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
+
+/// The fonts of the process.
+fn fonts() -> MutexGuard<'static, Fonts> {
+    let fonts = FONTS.get_or_init(|| Mutex::new(Fonts::new()));
+    fonts.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[allow(dead_code)]
@@ -447,8 +464,10 @@ impl Fonts {
             pen += metrics.advance_width;
         }
         // Only the last few strings are kept, so a long session does not grow
-        // without end.
-        if self.cache.len() > 256 {
+        // without end. The limit is well above what a whole screen of text
+        // needs, because emptying the cache means every glyph is rasterised
+        // again on the next frame.
+        if self.cache.len() > 1024 {
             self.cache.clear();
         }
         self.cache.insert(key, glyphs.clone());

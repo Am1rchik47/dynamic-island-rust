@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, VK_I, VK_R, VK_S, VK_SPACE, VK_T,
+    VK_I, VK_S, VK_SPACE, VK_T,
 };
 
 use crate::error::{win_err, Result};
@@ -15,8 +15,6 @@ pub enum Hotkey {
     Toggle,
     /// Take a picture of part of the screen.
     Screenshot,
-    /// Start or stop the screen recording.
-    Record,
     /// Switch between the dark and the light theme.
     Theme,
     /// Open the command bar.
@@ -28,9 +26,8 @@ fn id(hotkey: Hotkey) -> i32 {
     match hotkey {
         Hotkey::Toggle => 1,
         Hotkey::Screenshot => 2,
-        Hotkey::Record => 3,
-        Hotkey::Theme => 4,
-        Hotkey::Command => 5,
+        Hotkey::Theme => 3,
+        Hotkey::Command => 4,
     }
 }
 
@@ -40,9 +37,11 @@ fn keys(hotkey: Hotkey) -> (HOT_KEY_MODIFIERS, u32) {
     match hotkey {
         Hotkey::Toggle => (ctrl_alt, VK_I.0 as u32),
         Hotkey::Screenshot => (ctrl_alt, VK_S.0 as u32),
-        Hotkey::Record => (ctrl_alt, VK_R.0 as u32),
         Hotkey::Theme => (ctrl_alt, VK_T.0 as u32),
-        Hotkey::Command => (HOT_KEY_MODIFIERS(MOD_ALT.0 | MOD_NOREPEAT.0), VK_SPACE.0 as u32),
+        // Alt+Space belongs to Windows: it opens the system menu of the window
+        // in front, so asking for it always ends in "already taken" (error
+        // 1409). Ctrl+Alt+Space is free and just as easy to press.
+        Hotkey::Command => (ctrl_alt, VK_SPACE.0 as u32),
     }
 }
 
@@ -51,9 +50,8 @@ pub fn from_id(raw: i32) -> Option<Hotkey> {
     match raw {
         1 => Some(Hotkey::Toggle),
         2 => Some(Hotkey::Screenshot),
-        3 => Some(Hotkey::Record),
-        4 => Some(Hotkey::Theme),
-        5 => Some(Hotkey::Command),
+        3 => Some(Hotkey::Theme),
+        4 => Some(Hotkey::Command),
         _ => None,
     }
 }
@@ -81,13 +79,7 @@ pub fn describe(hotkey: Hotkey) -> &'static str {
     match hotkey {
         Hotkey::Toggle => "Ctrl+Alt+I",
         Hotkey::Screenshot => "Ctrl+Alt+S",
-        Hotkey::Record => "Ctrl+Alt+R",
         Hotkey::Theme => "Ctrl+Alt+T",
-        Hotkey::Command => "Alt+Space",
+        Hotkey::Command => "Ctrl+Alt+Space",
     }
-}
-
-/// Unused, but keeps the shift key in the import list for future shortcuts.
-pub fn _shift() -> u32 {
-    MOD_SHIFT.0
 }

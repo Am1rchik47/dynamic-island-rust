@@ -30,8 +30,12 @@ pub fn clipboard_text() -> Option<String> {
         if OpenClipboard(None).is_err() {
             return None;
         }
-        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok()?;
-        let text = read_global_string(handle);
+        // The clipboard is one lock for the whole desktop, so it has to be
+        // released on every way out. An early return here would leave it open
+        // for ever and the history would never see another change.
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32)
+            .ok()
+            .and_then(|handle| read_global_string(handle));
         let _ = CloseClipboard();
         text
     }

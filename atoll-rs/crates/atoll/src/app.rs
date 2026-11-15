@@ -222,6 +222,14 @@ pub struct App {
     last_lyrics: Instant,
     /// The reminders as they were the last time they were written to the disk.
     saved_reminders: Vec<atoll_core::settings::Reminder>,
+    /// When the clock was moved forward the last time; the timers follow it.
+    last_tick: Instant,
+    /// The slow parts of the tick, each with its own rhythm.
+    last_media: Instant,
+    last_clipboard: Instant,
+    last_system: Instant,
+    /// Whether the mouse is tracked for the "it left the window" message.
+    pub tracking_mouse: bool,
 }
 
 impl App {
@@ -248,6 +256,11 @@ impl App {
             last_weather: Instant::now() - std::time::Duration::from_secs(600),
             last_lyrics: Instant::now() - std::time::Duration::from_secs(600),
             saved_reminders: Vec::new(),
+            last_tick: Instant::now(),
+            last_media: Instant::now() - std::time::Duration::from_secs(10),
+            last_clipboard: Instant::now() - std::time::Duration::from_secs(10),
+            last_system: Instant::now() - std::time::Duration::from_secs(10),
+            tracking_mouse: false,
         };
         app.start_media();
         app.load_reminders();
@@ -350,19 +363,33 @@ impl App {
     }
 
     /// Move the clock forward.
+    ///
+    /// The timer asks for this many times a second, so nothing that costs real
+    /// time may run on every call: the music session, the clipboard and the
+    /// system numbers are read on their own slower rhythm, and the timers are
+    /// moved by the time that actually passed, not by one tick.
     pub fn tick(&mut self) {
         let now = Instant::now();
+        let elapsed = now
+            .duration_since(self.last_tick)
+            .as_secs_f64()
+            .clamp(0.0, 1.0);
+        self.last_tick = now;
 
-        // The music.
-        if let Some(media) = self.media.as_mut() {
-            media.poll();
-            let snapshot = media.current();
-            let changed = snapshot.title != self.state.media.title
-                || snapshot.playing != self.state.media.playing
-                || snapshot.artist != self.state.media.artist;
-            self.state.media = snapshot;
-            if changed {
-                self.refresh_properties();
+        // The music. Reading the session goes through Windows Media, which
+        // costs more than everything else in the tick put together.
+        if now.duration_since(self.last_media) > std::time::Duration::from_millis(250) {
+            self.last_media = now;
+            if let Some(media) = self.media.as_mut() {
+                media.poll();
+                let snapshot = media.current();
+                let changed = snapshot.title != self.state.media.title
+                    || snapshot.playing != self.state.media.playing
+                    || snapshot.artist != self.state.media.artist;
+                self.state.media = snapshot;
+                if changed {
+                    self.refresh_properties();
+                }
             }
         }
 
@@ -385,18 +412,22 @@ impl App {
         // The answers of the network worker.
         self.take_network_answers();
 
-        // The timers.
+        // The timers follow the real clock.
         if let Some(timers) = self.modules.timers.as_mut() {
-            timers.tick(1.0);
+            timers.tick(elapsed);
             if timers.finished {
                 timers.finished = false;
                 self.say(self.loc.t("timer.finish"));
             }
         }
 
-        // The clipboard.
-        if let Some(clipboard) = self.modules.clipboard.as_mut() {
-            clipboard.poll();
+        // The clipboard. Opening it is a lock shared by the whole desktop, so
+        // it is not worth asking more than twice a second.
+        if now.duration_since(self.last_clipboard) > std::time::Duration::from_millis(400) {
+            self.last_clipboard = now;
+            if let Some(clipboard) = self.modules.clipboard.as_mut() {
+                clipboard.poll();
+            }
         }
 
         // The calendar.
@@ -408,9 +439,12 @@ impl App {
         self.save_reminders();
 
         // The system numbers.
-        if let Some(system) = self.modules.system.as_mut() {
-            system.poll();
-            self.state.stats = system.stats.clone();
+        if now.duration_since(self.last_system) > std::time::Duration::from_millis(1000) {
+            self.last_system = now;
+            if let Some(system) = self.modules.system.as_mut() {
+                system.poll();
+                self.state.stats = system.stats.clone();
+            }
         }
 
         // The agents.
@@ -559,12 +593,14 @@ impl App {
                 }
             }
             Action::AddNote => {
+                self.state.command_bar = None;
                 self.state.input = Some(Input {
                     kind: InputKind::Note,
                     text: String::new(),
                 });
             }
             Action::AddReminder => {
+                self.state.command_bar = None;
                 self.state.input = Some(Input {
                     kind: InputKind::Reminder,
                     text: String::new(),
@@ -721,6 +757,7 @@ impl App {
                 let _ = self.settings.save();
             }
             Action::EditCity => {
+                self.state.command_bar = None;
                 self.state.input = Some(Input {
                     kind: InputKind::City,
                     text: self.settings.city.clone(),
@@ -754,8 +791,14 @@ impl App {
                 let _ = self.settings.save();
             }
             Action::OpenCommandBar => {
+                // The bar and the text field would both eat the typing, so
+                // opening one puts the other away.
+                self.state.input = None;
                 self.state.expanded = true;
-                self.state.command_bar = Some(CommandBar::default());
+                let selected = self.state.command_bar.as_ref().map(|b| b.selected);
+                let mut bar = self.state.command_bar.take().unwrap_or_default();
+                bar.selected = selected.unwrap_or(0);
+                self.state.command_bar = Some(bar);
             }
             Action::CloseCommandBar => {
                 self.state.command_bar = None;
@@ -781,11 +824,6 @@ impl App {
                 }
             }
         }
-    }
-
-    /// Open the command bar.
-    pub fn open_command_bar(&mut self) {
-        self.do_action(Action::OpenCommandBar);
     }
 
     /// Every command the island knows, in the order they are shown.
@@ -850,7 +888,11 @@ impl App {
         let Some(bar) = self.state.command_bar.as_ref() else {
             return;
         };
-        let Some(command) = commands.get(bar.selected).cloned() else {
+        if commands.is_empty() {
+            return;
+        }
+        let index = bar.selected.min(commands.len() - 1);
+        let Some(command) = commands.get(index).cloned() else {
             return;
         };
         self.state.command_bar = None;
@@ -868,15 +910,19 @@ impl App {
     }
 
     /// A character was typed.
-    pub fn on_char(&mut self, ch: char) {
+    ///
+    /// Returns `true` when the island took the character.
+    pub fn on_char(&mut self, ch: char) -> bool {
         if let Some(bar) = self.state.command_bar.as_mut() {
             bar.query.push(ch);
             bar.selected = 0;
-            return;
+            return true;
         }
         if let Some(input) = self.state.input.as_mut() {
             input.text.push(ch);
+            return true;
         }
+        false
     }
 
     /// A key was pressed. Returns `true` when the island used the key.

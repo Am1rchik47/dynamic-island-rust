@@ -59,7 +59,6 @@ impl WindowHandle {
     /// Show or hide the island.
     pub fn set_visible(&self, visible: bool) {
         unsafe {
-            eprintln!("[atoll] set_visible({}) on hwnd={:?}", visible, self.0);
             let _ = ShowWindow(self.0, if visible { SW_SHOW } else { SW_HIDE });
         }
     }
@@ -168,8 +167,10 @@ impl WindowHandle {
             let _ = DeleteDC(mem_dc);
             let _ = ReleaseDC(None, screen_dc);
 
+            // The picture is only pushed to the screen. Raising the window on
+            // every frame is not done here: it costs a z-order change and a
+            // repaint for nothing, and the window is topmost from the start.
             result?;
-            self.keep_topmost();
             Ok(())
         }
     }
@@ -240,7 +241,6 @@ impl IslandWindow {
             });
             let state_ptr = Box::into_raw(state);
 
-            eprintln!("[atoll] Creating window...");
             let hwnd = CreateWindowExW(
                 WINDOW_EX_STYLE_FLAGS,
                 w!("AtollIslandWindow"),
@@ -256,12 +256,9 @@ impl IslandWindow {
                 Some(state_ptr as *const c_void),
             );
             match hwnd {
-                Ok(hwnd) => {
-                    eprintln!("[atoll] Window created: {:?}", hwnd.0);
-                    Ok(IslandWindow { hwnd })
-                }
+                Ok(hwnd) => Ok(IslandWindow { hwnd }),
                 Err(e) => {
-                    eprintln!("[atoll] Window creation failed: {:?}", e);
+                    eprintln!("[atoll] the window could not be made: {e}");
                     Err(e.into())
                 }
             }
@@ -282,8 +279,12 @@ impl IslandWindow {
 impl Drop for IslandWindow {
     fn drop(&mut self) {
         unsafe {
+            // Take the callback out before the window goes away: DestroyWindow
+            // sends messages, and the window procedure must not read a pointer
+            // that has already been freed.
             let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA);
             if ptr != 0 {
+                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
                 let _ = Box::from_raw(ptr as *mut WindowState);
             }
             let _ = DestroyWindow(self.hwnd);

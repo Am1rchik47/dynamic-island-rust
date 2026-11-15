@@ -73,7 +73,7 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32) -> Result<Screen>
                 return Err(e.into());
             }
         };
-        let _ = SelectObject(mem_dc, windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
+        let old = SelectObject(mem_dc, windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
 
         let copied = BitBlt(
             mem_dc,
@@ -86,16 +86,23 @@ pub fn capture_region(x: i32, y: i32, width: u32, height: u32) -> Result<Screen>
             y,
             SRCCOPY,
         );
-        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
-        let _ = DeleteDC(mem_dc);
-        let _ = ReleaseDC(None, screen_dc);
-        copied.map_err(|_| win_err("BitBlt"))?;
 
+        // The pixels have to be read while the bitmap is still alive: once it
+        // is deleted, `bits` points at freed memory.
         let len = (width as usize) * (height as usize) * 4;
         let mut pixels = vec![0u8; len];
         if !bits.is_null() {
             std::ptr::copy_nonoverlapping(bits as *const u8, pixels.as_mut_ptr(), len);
         }
+
+        // Put the bitmap the context had back, then throw ours away.
+        SelectObject(mem_dc, old);
+        let _ = DeleteObject(windows::Win32::Graphics::Gdi::HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+
+        copied.map_err(|_| win_err("BitBlt"))?;
+
         Ok(Screen {
             pixels,
             width,
