@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["ui", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# The island is a small program, so size matters more than the last few
+# percent of speed.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 4
+strip = true
