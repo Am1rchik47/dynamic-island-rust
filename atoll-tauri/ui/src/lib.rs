@@ -1,281 +1,275 @@
 //! The island, drawn with Dioxus and shown by Tauri.
 //!
-//! This is the prototype of the rewrite: the same island, but the picture is
-//! made by the webview instead of `tiny-skia`. Everything that needs Windows
-//! (the window, the hotkeys later, the tray later) lives in the Tauri side;
-//! this crate only knows how to look.
+//! The window, the modules and the state live on the Tauri side; this crate
+//! only asks for a [`Snapshot`] and turns it into a picture. Every page of the
+//! old island is here: home, music, weather, timers, the clipboard, notes, the
+//! calendar, the system monitor, the settings and the agents.
+
+mod api;
+mod pages;
 
 use dioxus::prelude::*;
 use gloo_timers::future::TimeoutFuture;
-use serde::Deserialize;
+use serde_json::Value;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen_futures::JsFuture;
 
-/// The helper that `index.html` puts on `window`: it forwards a command to the
-/// Tauri side and hands back the promise.
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_name = atollInvoke, catch)]
-    fn atoll_invoke(command: &str) -> Result<js_sys::Promise, JsValue>;
-}
+use api::{Action, Snapshot};
 
-/// What the Tauri side knows about itself.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-struct IslandInfo {
-    version: String,
-    backend: String,
-    ui: String,
-    host: String,
-    arch: String,
-}
-
-/// The pages of the island, in the order they are shown.
-const PAGES: [&str; 6] = [
-    "Главная",
-    "Медиа",
-    "Погода",
-    "Таймеры",
-    "Заметки",
-    "Настройки",
-];
-
-/// What a command does.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Cmd {
-    /// Go to a page.
-    Go(usize),
-    /// Switch between the dark and the light theme.
-    ToggleTheme,
-    /// Put the panel away.
-    Collapse,
-}
-
-/// Every command of the island.
-fn commands() -> Vec<(&'static str, &'static str, Cmd)> {
-    let mut all: Vec<(&'static str, &'static str, Cmd)> = PAGES
-        .iter()
-        .enumerate()
-        .map(|(index, name)| (*name, "перейти на страницу", Cmd::Go(index)))
-        .collect();
-    all.push(("Сменить тему", "тёмная или светлая", Cmd::ToggleTheme));
-    all.push(("Свернуть остров", "убрать панель", Cmd::Collapse));
-    all
-}
-
-/// The commands that match what was typed.
+/// How often the island asks the engine what it looks like, in milliseconds.
 ///
-/// Only the titles are searched: the hints are the same few phrases for every
-/// page, so matching them would answer "С" with all six pages.
-fn matching(query: &str) -> Vec<(&'static str, &'static str, Cmd)> {
-    let needle = query.trim().to_lowercase();
-    commands()
-        .into_iter()
-        .filter(|(title, _, _)| needle.is_empty() || title.to_lowercase().contains(&needle))
-        .collect()
-}
+/// The engine keeps its own rhythm for the expensive parts (the media session,
+/// the weather, the system numbers), so this is only the pace of the picture.
+const POLL_MS: u32 = 400;
 
-/// Ask the Tauri side for something and forget the answer.
-fn call(command: &str) {
-    if let Ok(promise) = atoll_invoke(command) {
-        spawn(async move {
-            let _ = JsFuture::from(promise).await;
-        });
-    }
-}
+/// The island as it was the last time the engine answered.
+///
+/// The pages are plain functions, not components, so the snapshot lives in a
+/// global signal: a button deep inside a page can change it without every
+/// function in between taking a handle to it.
+static SNAPSHOT: GlobalSignal<Option<Snapshot>> = Signal::global(|| None);
 
-/// Resize the window for the closed or the open island.
-fn resize(expanded: bool) {
-    call(if expanded {
-        "island_expand"
-    } else {
-        "island_collapse"
-    });
-}
-
-/// Do what a command says.
-fn run(cmd: Cmd, page: &mut Signal<usize>, dark: &mut Signal<bool>, expanded: &mut Signal<bool>) {
-    match cmd {
-        Cmd::Go(index) => page.set(index),
-        Cmd::ToggleTheme => {
-            let value = dark();
-            dark.set(!value);
-        }
-        Cmd::Collapse => {
-            expanded.set(false);
-            resize(false);
-        }
-    }
-}
-
-/// The entry point the page calls once the wasm module is ready.
+/// The entry point `index.html` calls once the wasm module is ready.
 #[wasm_bindgen]
 pub fn atoll_start() {
     dioxus::launch(App);
 }
 
+/// Send an action to the engine and take the island as it is afterwards.
+fn act(action: Action) {
+    match serde_json::to_value(&action) {
+        Ok(action) => run(action),
+        Err(e) => eprintln!("the action does not serialise: {e}"),
+    }
+}
+
+/// Run an action the engine described itself, like a command bar entry.
+fn run(action: Value) {
+    spawn(async move {
+        match api::act(action).await {
+            Ok(snapshot) => *SNAPSHOT.write() = Some(snapshot),
+            Err(e) => eprintln!("the engine did not answer: {e}"),
+        }
+    });
+}
+
+/// The handlers a page takes, as plain function pointers.
+fn deck() -> pages::Deck {
+    pages::Deck { act, run }
+}
+
+/// Open or close the island.
+fn set_expanded(mut expanded: Signal<bool>, open: bool) {
+    expanded.set(open);
+    spawn(async move {
+        api::resize(open).await;
+    });
+}
+
+/// The island itself.
 #[component]
 fn App() -> Element {
     let mut expanded = use_signal(|| false);
-    let mut page = use_signal(|| 0usize);
     let mut query = use_signal(String::new);
-    let mut dark = use_signal(|| true);
-    let mut clock = use_signal(|| "--:--".to_string());
-    let mut date = use_signal(String::new);
-    let mut info = use_signal(IslandInfo::default);
+    // One draft per page that has a text field, so the text survives a redraw.
+    let note = use_signal(String::new);
+    let reminder = use_signal(String::new);
+    let city = use_signal(|| None::<String>);
 
-    // The clock. Twice a second is plenty: only the minute is shown.
+    // The engine is asked for a snapshot a few times a second. The first
+    // answer also paints the island, which is why the panel is empty for a
+    // single frame at the start.
     use_future(move || async move {
         loop {
-            let now = js_sys::Date::new_0();
-            clock.set(format!("{:02}:{:02}", now.get_hours(), now.get_minutes()));
-            let text = now.to_locale_date_string("ru-RU", &JsValue::UNDEFINED);
-            date.set(String::from(text));
-            TimeoutFuture::new(500).await;
+            match api::state().await {
+                Ok(snapshot) => *SNAPSHOT.write() = Some(snapshot),
+                Err(e) => eprintln!("the island did not answer: {e}"),
+            }
+            TimeoutFuture::new(POLL_MS).await;
         }
     });
 
-    // One real round trip over the Tauri bridge, so the prototype shows that
-    // the two halves can talk.
-    use_future(move || async move {
-        if let Ok(promise) = atoll_invoke("island_info") {
-            if let Ok(value) = JsFuture::from(promise).await {
-                if let Ok(parsed) = serde_wasm_bindgen::from_value::<IslandInfo>(value) {
-                    info.set(parsed);
+    let Some(data) = SNAPSHOT.read().clone() else {
+        return rsx! { div { class: "island" } };
+    };
+
+    let theme = if data.settings.dark { "dark" } else { "light" };
+
+    // ---- the closed island --------------------------------------------
+
+    if !expanded() {
+        let pill = format!("pill {theme}");
+        let bars = if data.media.playing {
+            "bars"
+        } else {
+            "bars still"
+        };
+        return rsx! {
+            div { class: "island",
+                div {
+                    class: "{pill}",
+                    onclick: move |_| set_expanded(expanded, true),
+                    span { class: "clock", "{data.clock}" }
+                    span { class: "dot-sep" }
+                    if !data.weather.empty {
+                        span { class: "weather", "{data.weather.temperature}" }
+                    }
+                    if !data.media.empty {
+                        div { class: "{bars}",
+                            i {}
+                            i {}
+                            i {}
+                            i {}
+                        }
+                        span { class: "playing", "{data.media.title}" }
+                    }
                 }
             }
-        }
-    });
+        };
+    }
 
-    let found = matching(&query());
+    // ---- the open panel -----------------------------------------------
+
+    let needle = query().trim().to_lowercase();
+    let found: Vec<api::CommandView> = if needle.is_empty() {
+        Vec::new()
+    } else {
+        data.commands
+            .iter()
+            .filter(|command| {
+                command.title.to_lowercase().contains(&needle)
+                    || command.hint.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect()
+    };
+
+    let panel = format!("panel {theme}");
+    let title = data.label("command.title");
+    let nothing = data.label("command.nothing");
+    // Cloned so the Enter handler owns it: the list itself is drawn below.
+    let first_action = found.first().map(|command| command.action.clone());
+    let page = data.page.as_str();
+    let deck = deck();
 
     rsx! {
         div { class: "island",
-            if !expanded() {
-                // The closed island: the clock, the weather and what plays.
-                div {
-                    class: if dark() { "pill dark" } else { "pill light" },
-                    onclick: move |_| {
-                        expanded.set(true);
-                        resize(true);
-                    },
-                    span { class: "clock", "{clock()}" }
-                    span { class: "dot-sep" }
-                    span { class: "weather", "—°" }
-                    div { class: "bars",
-                        i {}
-                        i {}
-                        i {}
-                        i {}
-                    }
-                    span { class: "playing", "Ничего не играет" }
-                }
-            } else {
-                div {
-                    class: if dark() { "panel dark" } else { "panel light" },
-                    // The header is where the window is dragged by.
-                    div { class: "head", "data-tauri-drag-region": "true",
-                        span { class: "brand", "atoll" }
-                        div { class: "dots",
-                            for (index, name) in PAGES.iter().enumerate() {
-                                button {
-                                    class: if index == page() { "dot active" } else { "dot" },
-                                    title: "{name}",
-                                    onclick: move |_| page.set(index),
-                                }
-                            }
-                        }
-                        button {
-                            class: "ghost",
-                            title: "Тема",
-                            onclick: move |_| {
-                                let value = dark();
-                                dark.set(!value);
-                            },
-                            "◐"
-                        }
-                        button {
-                            class: "ghost",
-                            title: "Свернуть",
-                            onclick: move |_| {
-                                expanded.set(false);
-                                resize(false);
-                            },
-                            "✕"
+            div {
+                class: "{panel}",
+                onkeydown: move |event| {
+                    if event.key() == Key::Escape {
+                        if query().is_empty() {
+                            set_expanded(expanded, false);
+                        } else {
+                            query.set(String::new());
                         }
                     }
+                },
 
-                    div { class: "time-row",
-                        span { class: "clock big", "{clock()}" }
-                        span { class: "date", "{date()}" }
-                    }
-
-                    // The command bar, the reason the webview is worth it: a
-                    // text field is one line of RSX instead of a hit-test.
-                    input {
-                        class: "query",
-                        placeholder: "Команда или страница…",
-                        spellcheck: "false",
-                        value: "{query}",
-                        oninput: move |event| query.set(event.value()),
-                        onkeydown: move |event| match event.key() {
-                            Key::Enter => {
-                                if let Some((_, _, cmd)) = matching(&query()).first().copied() {
-                                    run(cmd, &mut page, &mut dark, &mut expanded);
-                                    query.set(String::new());
-                                }
-                            }
-                            // The drawn island closes the command line with the
-                            // same key; a second one puts the panel away.
-                            Key::Escape => {
-                                if query().is_empty() {
-                                    expanded.set(false);
-                                    resize(false);
-                                } else {
-                                    query.set(String::new());
-                                }
-                            }
-                            _ => {}
-                        },
-                    }
-
-                    if !query().is_empty() {
-                        div { class: "results",
-                            if found.is_empty() {
-                                div { class: "empty", "Ничего не нашлось" }
-                            }
-                            for (index, (title, hint, cmd)) in found.iter().copied().enumerate() {
-                                div {
-                                    class: if index == 0 { "row selected" } else { "row" },
-                                    onclick: move |_| {
-                                        run(cmd, &mut page, &mut dark, &mut expanded);
+                // The header is where the window is dragged by, and the dots
+                // are the pages the engine says are available.
+                div { class: "head", "data-tauri-drag-region": "true",
+                    span { class: "brand", "atoll" }
+                    div { class: "dots",
+                        for item in data.pages.iter() {
+                            button {
+                                key: "{item.id}",
+                                class: if *item.id == data.page { "dot active" } else { "dot" },
+                                title: "{item.title}",
+                                onclick: {
+                                    let id = item.id.clone();
+                                    move |_| {
                                         query.set(String::new());
-                                    },
-                                    div { class: "row-title", "{title}" }
-                                    div { class: "row-hint", "{hint}" }
-                                }
+                                        act(Action::SetPage { page: id.clone() });
+                                    }
+                                },
                             }
                         }
-                    } else if page() == 0 {
-                        div { class: "cards",
-                            div { class: "card", onclick: move |_| page.set(3), "⏱", span { "Таймеры" } }
-                            div { class: "card", onclick: move |_| page.set(4), "📝", span { "Заметки" } }
-                            div { class: "card", onclick: move |_| page.set(2), "☀", span { "Погода" } }
-                            div { class: "card", onclick: move |_| page.set(5), "⚙", span { "Настройки" } }
+                    }
+                    button {
+                        class: "ghost",
+                        title: "{data.settings.theme_name}",
+                        onclick: move |_| act(Action::ToggleTheme),
+                        "◐"
+                    }
+                    button {
+                        class: "ghost",
+                        title: "{data.label(\"common.close\")}",
+                        onclick: move |_| {
+                            query.set(String::new());
+                            set_expanded(expanded, false);
+                        },
+                        "✕"
+                    }
+                }
+
+                div { class: "time-row",
+                    span { class: "clock big", "{data.clock}" }
+                    span { class: "date", "{data.date}" }
+                }
+
+                if let Some(message) = data.message.clone() {
+                    div { class: "message", "{message}" }
+                }
+
+                // The command bar: the engine builds the list, the page only
+                // filters it and hands the chosen action back untouched.
+                input {
+                    class: "query",
+                    placeholder: "{title}",
+                    spellcheck: "false",
+                    autofocus: "true",
+                    value: "{query}",
+                    oninput: move |event| query.set(event.value()),
+                    onkeydown: move |event| {
+                        if event.key() == Key::Enter {
+                            if let Some(action) = first_action.clone() {
+                                run(action);
+                                query.set(String::new());
+                            }
+                        } else if event.key() == Key::Escape {
+                            if query().is_empty() {
+                                set_expanded(expanded, false);
+                            } else {
+                                query.set(String::new());
+                            }
                         }
-                    } else if page() == 5 {
-                        div { class: "page",
-                            div { class: "line", span { class: "key", "Оболочка" } span { "{info().backend}" } }
-                            div { class: "line", span { class: "key", "Интерфейс" } span { "{info().ui}" } }
-                            div { class: "line", span { class: "key", "Версия" } span { "{info().version}" } }
-                            div { class: "line", span { class: "key", "Машина" } span { "{info().host} · {info().arch}" } }
-                            div { class: "line", span { class: "key", "Движок" } span { "WebView2" } }
+                    },
+                }
+
+                if !needle.is_empty() {
+                    div { class: "results",
+                        if found.is_empty() {
+                            div { class: "note", "{nothing}" }
                         }
-                    } else {
-                        div { class: "page",
-                            div { class: "page-title", "{PAGES[page()]}" }
-                            div { class: "page-note", "Страница ещё не перенесена: прототип показывает оболочку." }
+                        for (index, command) in found.iter().enumerate() {
+                            div {
+                                key: "{index}",
+                                class: if index == 0 { "row selected" } else { "row" },
+                                onclick: {
+                                    let action = command.action.clone();
+                                    move |_| {
+                                        run(action.clone());
+                                        query.set(String::new());
+                                    }
+                                },
+                                div { class: "row-title", "{command.title}" }
+                                div { class: "row-hint", "{command.hint}" }
+                            }
                         }
                     }
+                } else {
+                    {match page {
+                        "music" => pages::music(&data, deck),
+                        "weather" => pages::weather(&data, deck),
+                        "timers" => pages::timers(&data, deck),
+                        "clipboard" => pages::clipboard(&data, deck),
+                        "notes" => pages::notes(&data, deck, note),
+                        "calendar" => pages::calendar(&data, deck, reminder),
+                        "system" => pages::system(&data, deck),
+                        "settings" => pages::settings(&data, deck, city),
+                        "agents" => pages::agents(&data, deck),
+                        _ => pages::home(&data, deck),
+                    }}
                 }
             }
         }

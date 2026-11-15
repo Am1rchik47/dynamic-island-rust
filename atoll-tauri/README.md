@@ -1,20 +1,63 @@
-# Atoll, the Dioxus + Tauri prototype
+# Atoll
 
-The same island, drawn by a webview instead of `tiny-skia`.
+A Dynamic Island for Windows: a small pill at the top of the screen that shows
+the clock, the weather and what is playing, and opens into a panel with the
+pages of the island.
+
+The island is a Tauri 2 window; the picture inside it is Dioxus compiled to
+wasm. This is the only Atoll: the old binary that drew itself with `tiny-skia`
+is gone, and its pages live here.
 
 ```
-ui/        the island in Dioxus (compiled to wasm)
-src-tauri/ the window, the position and the bridge, in Tauri 2
-dist/      the built frontend that Tauri embeds
-build.ps1  builds the three of them in the right order
+ui/                  the island in Dioxus (compiled to wasm)
+src-tauri/           the window, the bridge and the modules of the island
+  src/island.rs      the engine: state, timers, pages, the command bar
+  src/modules/       the running modules (clipboard, notes, calendar, agents…)
+  assets/            the files the agent integrations install
+native/atoll-core/   data, settings, translations, feature switches
+native/atoll-win/    Windows: SMTC, HTTP, stats, screenshots, tray, hotkeys
+dist/                the built frontend that Tauri embeds
+build.ps1            builds the three of them in the right order
 ```
 
-## Why two halves
+## How it fits together
 
-Tauri has no opinion about the look: it owns the window, the tray and the
-hotkeys. Dioxus owns the pixels. They talk over `invoke`, which the page reaches
-through `window.__TAURI__.core.invoke` — no npm, no bundler, no JavaScript in
-the project except the eight lines in `ui/index.html` that start the wasm.
+Tauri owns the window, the position and the bridge. Dioxus owns the pixels.
+They talk over `invoke`, which the page reaches through
+`window.__TAURI__.core.invoke` — no npm, no bundler, no JavaScript in the
+project except the few lines in `ui/index.html` that start the wasm.
+
+The state of the island does **not** live in the Tauri state. It lives on a
+thread of its own (`atoll-island`), because the media session is a COM object
+and COM objects belong to the thread that made them. The commands send one
+message over a channel and receive a `Snapshot` back:
+
+```
+webview ──invoke island_state──▶ Engine thread ──▶ Snapshot (JSON)
+webview ──invoke island_act────▶ Engine thread ──▶ act, then Snapshot
+```
+
+The engine also builds the command bar and puts the action of every entry into
+the snapshot, so the page runs it by handing the same JSON back: the frontend
+never has to know what a command means. Translations travel with the snapshot
+as a map of labels, which saves a second round trip per redraw.
+
+## Pages
+
+All ten pages of the old island are here, on the data the engine collects:
+
+| page | what it shows |
+| --- | --- |
+| home | the weather, what plays, the grid into everything else |
+| music | title, artist, source, progress, lyrics, play/pause, next, previous |
+| weather | temperature, feels like, humidity, pressure, wind, UV, the next hours |
+| timers | timer, pomodoro and stopwatch, the minutes, the ring |
+| clipboard | the history, copy an item back, forget it |
+| notes | write, list and delete |
+| calendar | reminders written in plain words, list and delete |
+| system | CPU, RAM, battery |
+| settings | theme, glass, character, language, FPS, the city, the modules |
+| agents | the bridge, a permission that waits, the OpenCode and Claude Code hooks |
 
 ## Build
 
@@ -28,24 +71,21 @@ cargo install wasm-bindgen-cli --version 0.2.105 --locked   # once
 refuse to work together otherwise.
 
 `build.ps1` puts `target/` into `%LOCALAPPDATA%\atoll-build`, not into the
-project, and that is not tidiness: the project path has non-ASCII characters in
-it, and the MinGW linker of this toolchain cannot open such paths — it fails
-with `cannot find ...rlib` for files that are right there. Any ASCII target
-directory fixes it.
-
-## What works today
-
-- the closed pill: clock, weather place, the equaliser and what is playing;
-- the open panel: six pages, the dots, the light and dark theme;
-- the command bar: type a page or a command, Enter runs it;
-- the window: transparent, frameless, always on top, centred at the top of the
-  screen, and it grows from 470x82 to 454x564 when it opens;
-- the bridge: the settings page shows the versions it got back from Rust.
+project. The reason is `windres`: it is handed the generated resource file and
+the icon through `OUT_DIR`, and it cannot open the non-ASCII project path
+(`Проект по умолчанию`). Rust's own linker, which `.cargo/config.toml` selects,
+does not mind such paths at all.
 
 ## What is not here yet
 
-The prototype deliberately keeps the old `atoll-rs` binary untouched, so the
-two can be compared side by side. Still to port: media (SMTC), weather, timers,
-notes, clipboard, the screenshot, the tray, the global hotkeys and the agent
-bridge. Each of those is native code that already exists in `atoll-win`; the
-work is to wrap it in Tauri commands.
+The old island could also draw a frosted-glass background, run a global hotkey,
+live in the tray and mirror Windows notifications. The feature switches for
+those exist and the native code for the hotkey and the tray is in
+`native/atoll-win`, but the Tauri shell does not wire them up yet.
+
+## Differences from the old island
+
+- the panel is a real layout, so long lists scroll instead of being cut to fit;
+- the command bar is a text field, so there is no hit-testing any more;
+- the pages are plain functions over one snapshot, not a redraw of the whole
+  island thirty times a second: the panel is repainted when the engine answers.

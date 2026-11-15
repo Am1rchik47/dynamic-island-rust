@@ -1,4 +1,4 @@
-// The Atoll plugin for OpenCode.
+﻿// The Atoll plugin for OpenCode.
 //
 // It forwards two things to the island: permission requests and the moment a
 // session goes idle. If the island is not running, nothing happens and

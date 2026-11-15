@@ -3,11 +3,12 @@
 # The order matters: Tauri embeds `dist/` into the executable when the shell is
 # compiled, so the frontend has to be ready first.
 #
-# The target directory is moved out of the project on purpose. The project path
-# contains non-ASCII characters ("Проект по умолчанию"), and the MinGW linker
-# that this toolchain uses cannot open the paths it is handed when they are not
-# plain ASCII: it reports "cannot find ...rlib" for files that exist. Keeping
-# every intermediate file under an ASCII path avoids that entirely.
+# The target directory is moved out of the project on purpose. Rust's own
+# linker (rust-lld) reads the non-ASCII project path just fine, but `windres`
+# does not: it is handed the generated resource file and the icon through
+# `OUT_DIR`, and it cannot open a path like "Проект по умолчанию". An ASCII
+# target directory keeps every intermediate file that windres touches plain
+# ASCII.
 #
 # `wasm-bindgen` must be the same version as the crate in `ui/Cargo.toml`;
 # install it once with:

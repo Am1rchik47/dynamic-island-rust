@@ -1,17 +1,27 @@
 [workspace]
 resolver = "2"
-members = ["ui", "src-tauri"]
+members = ["ui", "src-tauri", "native/atoll-core", "native/atoll-win"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.5.0"
 edition = "2021"
+rust-version = "1.82"
 license = "MIT"
+authors = ["Atoll Rust port contributors"]
 publish = false
 
+[workspace.dependencies]
+atoll-core = { path = "native/atoll-core" }
+atoll-win = { path = "native/atoll-win" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
 # The island is a small program, so size matters more than the last few
-# percent of speed.
+# percent of speed. Thin LTO keeps the link time reasonable.
 [profile.release]
 opt-level = "s"
-lto = true
+lto = "thin"
 codegen-units = 4
 strip = true
