@@ -76,12 +76,37 @@ the icon through `OUT_DIR`, and it cannot open the non-ASCII project path
 (`Проект по умолчанию`). Rust's own linker, which `.cargo/config.toml` selects,
 does not mind such paths at all.
 
-## What is not here yet
+## The shell: tray, shortcuts, glass, notifications
 
-The old island could also draw a frosted-glass background, run a global hotkey,
-live in the tray and mirror Windows notifications. The feature switches for
-those exist and the native code for the hotkey and the tray is in
-`native/atoll-win`, but the Tauri shell does not wire them up yet.
+Tauri owns the visible window, so the parts that need a window procedure of
+their own live on a second thread (`atoll-shell`, in `native/atoll-win/src/shell.rs`)
+with a hidden window and a plain message loop. It turns what happens there into
+`ShellEvent`s, and `src-tauri/src/main.rs` decides what the island does about
+each of them.
+
+| what | how it works |
+| --- | --- |
+| tray icon | left click shows or hides the island; right click opens a menu (show/hide, settings, exit). The icon comes back by itself when Explorer restarts |
+| shortcuts | `Ctrl+Alt+I` shows or hides the island, `Ctrl+Alt+Space` opens it with the command bar ready, `Ctrl+Alt+S` takes a screenshot, `Ctrl+Alt+T` switches the theme. A shortcut another program already owns is skipped and written to stderr; the others still work |
+| frosted glass | Acrylic behind the window, made by Tauri. The page reports where the island is and how round it is (`island_shape`), and the window is cut to that rounded shape, so the blur does not spill out of the corners. The theme colour is laid over the blur at the strength of the *Glass tint* setting |
+| notifications | the island reads the toasts of the Windows action center every two seconds and shows the newest one in the pill and in the panel for eight seconds |
+
+The switches *Keyboard shortcuts* and *Tray icon* of the settings page, and the
+glass, take effect at once. The labels of the tray menu are read when the island
+starts.
+
+The shortcuts reach the page through the snapshot, like everything else: the
+shell bumps `open_request`, and the page opens the panel when it sees the number
+change, which is why opening by shortcut can take up to one poll (200 ms).
+
+### Notifications need permission
+
+Windows lets a program read the notifications only after the user allows it
+(*Settings, Privacy, Notifications*), and the documentation of the listener
+describes it for packaged apps that declare the capability in their manifest.
+When Windows does not give the listener to the program, the island says so once
+and leaves the module alone; nothing else is affected. The module is off by
+default (`FeatureId::Notifications`), as in the old island.
 
 ## Differences from the old island
 

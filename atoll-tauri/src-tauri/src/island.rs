@@ -151,6 +151,9 @@ pub enum Action {
     ToggleClaude,
     /// Take a picture of the screen.
     Screenshot,
+    /// Ask the page to open the panel, with the command bar ready. The shell
+    /// sends it when a shortcut or the tray menu wants the island open.
+    OpenCommand,
 }
 
 /// The island and its modules.
@@ -171,6 +174,17 @@ pub struct Island {
     message: Option<(String, Instant)>,
     /// The reminders as they were the last time they were written to the disk.
     saved_reminders: Vec<Reminder>,
+    /// How many times something asked for the panel to open. The page opens
+    /// itself when the number changes.
+    open_request: u32,
+    /// The reader of the Windows notifications, once Windows allowed it.
+    notifier: Option<atoll_win::notifications::Listener>,
+    /// Set when the reader could not be had, so it is not asked for again
+    /// every two seconds. Switching the module off and on clears it.
+    notifier_failed: bool,
+    last_notifications: Instant,
+    /// The newest notification, shown for a while.
+    toast: Option<(atoll_win::notifications::Toast, Instant)>,
     last_tick: Instant,
     last_media: Instant,
     last_lyrics: Instant,
@@ -208,6 +222,11 @@ impl Island {
             media_state: MediaSnapshot::default(),
             message: None,
             saved_reminders: Vec::new(),
+            open_request: 0,
+            notifier: None,
+            notifier_failed: false,
+            last_notifications: now - std::time::Duration::from_secs(10),
+            toast: None,
             last_tick: now,
             last_media: now - std::time::Duration::from_secs(10),
             last_lyrics: now - std::time::Duration::from_secs(600),
@@ -319,6 +338,9 @@ impl Island {
                 }
             }
         }
+
+        // The Windows notifications.
+        self.poll_notifications(now);
 
         // A message that is shown for a moment.
         if let Some((_, when)) = self.message.as_ref() {
@@ -523,6 +545,9 @@ impl Island {
                     Err(e) => self.say(e),
                 }
             }
+            Action::OpenCommand => {
+                self.open_request = self.open_request.wrapping_add(1);
+            }
             Action::Screenshot => match atoll_win::screenshot::save_to_pictures() {
                 Ok(path) => {
                     let name = path
@@ -565,6 +590,12 @@ impl Island {
             page: page_id(self.page).to_string(),
             pages,
             message: self.message.as_ref().map(|(text, _)| text.clone()),
+            open_request: self.open_request,
+            toast: self.toast.as_ref().map(|(toast, _)| ToastView {
+                app: clip(&toast.app, 30),
+                title: clip(&toast.title, 60),
+                body: clip(&toast.body, 120),
+            }),
             media: self.media_view(),
             weather: self.weather_view(),
             timer: self.timer_view(),
@@ -716,7 +747,8 @@ impl Island {
             } else {
                 "settings.theme.light"
             }),
-            glass: self.settings.glass,
+            glass: self.glass_on(),
+            glass_tint: self.settings.glass_tint.clamp(0, 100) as u8,
             character: self.settings.character.clone(),
             character_name: self
                 .loc
@@ -831,6 +863,59 @@ impl Island {
         }
     }
 
+    /// Whether the frosted glass is on: the module is switched on and so is
+    /// the setting.
+    fn glass_on(&self) -> bool {
+        self.features.is_enabled(FeatureId::Glass) && self.settings.glass
+    }
+
+    /// What the shell around the window has to match: the glass, the tray icon
+    /// and the shortcuts.
+    pub fn shell_view(&self) -> ShellView {
+        ShellView {
+            glass: self.glass_on(),
+            dark: self.settings.dark_theme,
+            hotkeys: self.features.is_enabled(FeatureId::Hotkeys),
+            tray: self.features.is_enabled(FeatureId::Tray),
+        }
+    }
+
+    /// Read the Windows notifications, every two seconds, when the module and
+    /// the setting are on.
+    fn poll_notifications(&mut self, now: Instant) {
+        let wanted =
+            self.features.is_enabled(FeatureId::Notifications) && self.settings.mirror_notifications;
+        if !wanted {
+            self.notifier = None;
+            self.toast = None;
+            return;
+        }
+        if now.duration_since(self.last_notifications) > std::time::Duration::from_secs(2) {
+            self.last_notifications = now;
+            if self.notifier.is_none() && !self.notifier_failed {
+                match atoll_win::notifications::Listener::new() {
+                    Ok(listener) => self.notifier = Some(listener),
+                    Err(_) => {
+                        self.notifier_failed = true;
+                        let text = self.loc.t("notify.denied");
+                        self.say(text);
+                    }
+                }
+            }
+            if let Some(listener) = self.notifier.as_mut() {
+                // The newest one stays on screen.
+                if let Some(toast) = listener.poll().pop() {
+                    self.toast = Some((toast, now));
+                }
+            }
+        }
+        if let Some((_, since)) = self.toast.as_ref() {
+            if since.elapsed() > std::time::Duration::from_secs(8) {
+                self.toast = None;
+            }
+        }
+    }
+
     /// Show a short message on the island.
     fn say(&mut self, text: impl Into<String>) {
         self.message = Some((text.into(), Instant::now()));
@@ -861,6 +946,11 @@ impl Island {
         let _ = self.settings.save();
         if id == FeatureId::Media {
             self.start_media();
+        }
+        if id == FeatureId::Notifications {
+            self.notifier = None;
+            self.notifier_failed = false;
+            self.toast = None;
         }
         // A page whose module is gone is not shown any more.
         if let Some(feature) = self.page.feature() {
@@ -1031,6 +1121,10 @@ pub struct Snapshot {
     pub page: String,
     pub pages: Vec<PageView>,
     pub message: Option<String>,
+    /// Counts the requests to open the panel; the page opens when it changes.
+    pub open_request: u32,
+    /// The Windows notification that is on show, if any.
+    pub toast: Option<ToastView>,
     pub media: MediaView,
     pub weather: WeatherView,
     pub timer: TimerView,
@@ -1128,7 +1222,10 @@ pub struct StatsView {
 pub struct SettingsView {
     pub dark: bool,
     pub theme_name: String,
+    /// The glass is on: the switch of the module and the setting agree.
     pub glass: bool,
+    /// How much of the colour of the island stays over the blur, in percent.
+    pub glass_tint: u8,
     pub character: String,
     pub character_name: String,
     pub reactive: bool,
@@ -1180,4 +1277,56 @@ pub struct CommandView {
     pub hint: String,
     /// The action, ready to be sent back as it is.
     pub action: serde_json::Value,
+}
+
+/// A Windows notification, as the page draws it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ToastView {
+    pub app: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// What the shell around the window has to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellView {
+    /// The frosted glass behind the island.
+    pub glass: bool,
+    /// The dark theme; the blur is tinted to fit it.
+    pub dark: bool,
+    /// The global shortcuts.
+    pub hotkeys: bool,
+    /// The tray icon.
+    pub tray: bool,
+}
+
+/// The texts of the tray, in the language of the island.
+pub fn shell_labels(language: &str) -> atoll_win::shell::ShellLabels {
+    let loc = Loc::new(language);
+    atoll_win::shell::ShellLabels {
+        tip: loc.t("app.name"),
+        hide: loc.t("menu.hide"),
+        show: loc.t("menu.show"),
+        settings: loc.t("menu.settings"),
+        exit: loc.t("menu.exit"),
+    }
+}
+
+/// The state of the shell before the engine has started, and the language of
+/// the labels. It reads the same files the engine reads a moment later.
+pub fn initial_shell() -> (ShellView, atoll_win::shell::ShellLabels) {
+    let mut settings = Settings::load();
+    let features = load_features(&mut settings);
+    let language = if settings.language.is_empty() {
+        atoll_win::system::user_language()
+    } else {
+        settings.language.clone()
+    };
+    let view = ShellView {
+        glass: features.is_enabled(FeatureId::Glass) && settings.glass,
+        dark: settings.dark_theme,
+        hotkeys: features.is_enabled(FeatureId::Hotkeys),
+        tray: features.is_enabled(FeatureId::Tray),
+    };
+    (view, shell_labels(&language))
 }

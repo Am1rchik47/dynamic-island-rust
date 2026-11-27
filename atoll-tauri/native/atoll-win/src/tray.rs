@@ -41,7 +41,15 @@ impl TrayIcon {
             data.uID = 1;
             data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
             data.uCallbackMessage = crate::window::WM_TRAY;
-            data.hIcon = LoadIconW(windows::Win32::Foundation::HINSTANCE::from(instance), IDI_APPLICATION)?;
+            // The icon of the program itself, which the Tauri build puts in the
+            // executable under this id; the stock icon when it is not there.
+            data.hIcon = match LoadIconW(
+                windows::Win32::Foundation::HINSTANCE::from(instance),
+                IDI_APPLICATION,
+            ) {
+                Ok(icon) => icon,
+                Err(_) => LoadIconW(None, IDI_APPLICATION)?,
+            };
             let mut tip: Vec<u16> = tip.encode_utf16().collect();
             tip.push(0);
             let take = tip.len().min(data.szTip.len() - 1);

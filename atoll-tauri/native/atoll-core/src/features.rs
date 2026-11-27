@@ -48,7 +48,7 @@ pub enum FeatureId {
     Tray,
     /// Mirroring Windows notifications.
     Notifications,
-    /// The command bar (`Alt+Space`).
+    /// The command bar (`Ctrl+Alt+Space`).
     CommandBar,
     /// Text helpers (case, layout fix, transliteration).
     TextTools,

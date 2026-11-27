@@ -21,6 +21,16 @@ pub enum Hotkey {
     Command,
 }
 
+impl Hotkey {
+    /// Every shortcut the island asks Windows for.
+    pub const ALL: [Hotkey; 4] = [
+        Hotkey::Toggle,
+        Hotkey::Screenshot,
+        Hotkey::Theme,
+        Hotkey::Command,
+    ];
+}
+
 /// The id each shortcut is registered under.
 fn id(hotkey: Hotkey) -> i32 {
     match hotkey {
