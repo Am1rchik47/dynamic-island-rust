@@ -240,7 +240,7 @@ pub fn pretty_app_name(id: &str) -> String {
 }
 
 /// Wait for an asynchronous call to finish.
-unsafe fn wait<T: windows::core::RuntimeType>(
+pub(crate) unsafe fn wait<T: windows::core::RuntimeType>(
     op: windows::Foundation::IAsyncOperation<T>,
 ) -> Result<T, windows::core::Error> {
     loop {

@@ -19,7 +19,7 @@ use api::{Action, Snapshot};
 ///
 /// The engine keeps its own rhythm for the expensive parts (the media session,
 /// the weather, the system numbers), so this is only the pace of the picture.
-const POLL_MS: u32 = 400;
+const POLL_MS: u32 = 200;
 
 /// The island as it was the last time the engine answered.
 ///
@@ -78,10 +78,20 @@ fn App() -> Element {
     // The engine is asked for a snapshot a few times a second. The first
     // answer also paints the island, which is why the panel is empty for a
     // single frame at the start.
+    //
+    // The same answer carries the requests of the shell: a shortcut or the tray
+    // menu bumps a counter, and the panel opens when the counter moves.
     use_future(move || async move {
+        let mut seen: Option<u32> = None;
         loop {
             match api::state().await {
-                Ok(snapshot) => *SNAPSHOT.write() = Some(snapshot),
+                Ok(snapshot) => {
+                    if seen.is_some_and(|before| before != snapshot.open_request) {
+                        set_expanded(expanded, true);
+                    }
+                    seen = Some(snapshot.open_request);
+                    *SNAPSHOT.write() = Some(snapshot);
+                }
                 Err(e) => eprintln!("the island did not answer: {e}"),
             }
             TimeoutFuture::new(POLL_MS).await;
@@ -93,11 +103,15 @@ fn App() -> Element {
     };
 
     let theme = if data.settings.dark { "dark" } else { "light" };
+    // With the glass on the island is see-through: the colour of the theme is
+    // laid over the blur at the strength the user chose.
+    let glass = if data.settings.glass { " glass" } else { "" };
+    let tint = format!("--tint: {}%", data.settings.glass_tint);
 
     // ---- the closed island --------------------------------------------
 
     if !expanded() {
-        let pill = format!("pill {theme}");
+        let pill = format!("pill {theme}{glass}");
         let bars = if data.media.playing {
             "bars"
         } else {
@@ -107,20 +121,30 @@ fn App() -> Element {
             div { class: "island",
                 div {
                     class: "{pill}",
+                    style: "{tint}",
                     onclick: move |_| set_expanded(expanded, true),
                     span { class: "clock", "{data.clock}" }
                     span { class: "dot-sep" }
-                    if !data.weather.empty {
-                        span { class: "weather", "{data.weather.temperature}" }
-                    }
-                    if !data.media.empty {
-                        div { class: "{bars}",
-                            i {}
-                            i {}
-                            i {}
-                            i {}
+                    // A Windows notification takes the place of the rest for as
+                    // long as it is on show.
+                    if let Some(toast) = data.toast.clone() {
+                        span { class: "toast",
+                            span { class: "toast-app", "{toast.app}" }
+                            b { "{toast.title}" }
                         }
-                        span { class: "playing", "{data.media.title}" }
+                    } else {
+                        if !data.weather.empty {
+                            span { class: "weather", "{data.weather.temperature}" }
+                        }
+                        if !data.media.empty {
+                            div { class: "{bars}",
+                                i {}
+                                i {}
+                                i {}
+                                i {}
+                            }
+                            span { class: "playing", "{data.media.title}" }
+                        }
                     }
                 }
             }
@@ -143,7 +167,7 @@ fn App() -> Element {
             .collect()
     };
 
-    let panel = format!("panel {theme}");
+    let panel = format!("panel {theme}{glass}");
     let title = data.label("command.title");
     let nothing = data.label("command.nothing");
     // Cloned so the Enter handler owns it: the list itself is drawn below.
@@ -155,6 +179,7 @@ fn App() -> Element {
         div { class: "island",
             div {
                 class: "{panel}",
+                style: "{tint}",
                 onkeydown: move |event| {
                     if event.key() == Key::Escape {
                         if query().is_empty() {
@@ -209,6 +234,16 @@ fn App() -> Element {
 
                 if let Some(message) = data.message.clone() {
                     div { class: "message", "{message}" }
+                }
+
+                if let Some(toast) = data.toast.clone() {
+                    div { class: "toast-card",
+                        div { class: "toast-app", "{toast.app}" }
+                        div { class: "toast-title", "{toast.title}" }
+                        if !toast.body.is_empty() {
+                            div { class: "toast-body", "{toast.body}" }
+                        }
+                    }
                 }
 
                 // The command bar: the engine builds the list, the page only

@@ -63,6 +63,18 @@
         color-scheme: light;
       }
 
+      /* ---------- the frosted glass ---------- */
+
+      /* The window has a blur behind it, made by Windows. The theme colour is
+         laid over it at --tint percent, so the blur shows through the rest.
+         The window itself is cut to the rounded shape of the island, so the
+         blur does not spill out of the corners. */
+      .pill.glass,
+      .panel.glass {
+        background: color-mix(in srgb, var(--background) var(--tint, 72%), transparent);
+        box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+      }
+
       /* ---------- the closed island ---------- */
 
       .pill {
@@ -110,6 +122,51 @@
         font-size: 16px;
         opacity: 0.75;
         white-space: nowrap;
+      }
+
+      /* A Windows notification in the pill and in the panel. */
+      .toast {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        min-width: 0;
+        font-size: 14px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .toast-app {
+        font-size: 12px;
+        opacity: 0.55;
+      }
+
+      .toast-card {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        padding: 10px 12px;
+        border-radius: 14px;
+        background: rgba(120, 170, 255, 0.14);
+      }
+
+      .toast-card .toast-app {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--accent);
+        opacity: 1;
+      }
+
+      .toast-title {
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+
+      .toast-body {
+        font-size: 12px;
+        color: var(--dim);
+        overflow-wrap: anywhere;
       }
 
       .playing {
@@ -884,6 +941,35 @@
       // `withGlobalTauri` is on, so the page needs no npm packages.
       window.atollInvoke = (command, args) =>
         window.__TAURI__.core.invoke(command, args);
+
+      // The glass is cut to the shape of the island, and only the page knows
+      // where the island is and how round it is. Ten times a second is plenty:
+      // the shape changes when the pill grows, when the panel opens and when
+      // the mouse lifts the pill by a pixel.
+      let lastShape = "";
+      setInterval(() => {
+        const island = document.querySelector(".pill, .panel");
+        if (!island || !window.__TAURI__) return;
+        const box = island.getBoundingClientRect();
+        const radius =
+          parseFloat(getComputedStyle(island).borderTopLeftRadius) || 0;
+        const key = [box.left, box.top, box.width, box.height, radius]
+          .map(Math.round)
+          .join(",");
+        if (key === lastShape) return;
+        lastShape = key;
+        window.__TAURI__.core
+          .invoke("island_shape", {
+            x: box.left,
+            y: box.top,
+            width: box.width,
+            height: box.height,
+            radius,
+          })
+          .catch(() => {
+            lastShape = "";
+          });
+      }, 100);
 
       init()
         .then(atoll_start)

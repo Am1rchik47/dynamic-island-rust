@@ -169,6 +169,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("en", "menu.show", "Show the island"),
     ("en", "menu.settings", "Settings"),
     ("en", "menu.exit", "Exit"),
+    ("en", "notify.denied", "Windows notifications are off: allow them in Settings, Privacy, Notifications"),
 
     // ---- Russian -----------------------------------------------------------
     ("ru", "app.name", "Atoll"),
@@ -302,6 +303,7 @@ const CATALOG: &[(&str, &str, &str)] = &[
     ("ru", "menu.show", "Показать остров"),
     ("ru", "menu.settings", "Настройки"),
     ("ru", "menu.exit", "Выход"),
+    ("ru", "notify.denied", "Уведомления Windows недоступны: разрешите их в Параметры, Конфиденциальность, Уведомления"),
 ];
 
 /// The language of the interface.

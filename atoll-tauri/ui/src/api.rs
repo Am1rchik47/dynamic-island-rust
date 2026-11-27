@@ -57,6 +57,10 @@ pub struct Snapshot {
     pub page: String,
     pub pages: Vec<PageView>,
     pub message: Option<String>,
+    /// Counts the requests to open the panel; it opens when the number changes.
+    pub open_request: u32,
+    /// The Windows notification that is on show, if any.
+    pub toast: Option<ToastView>,
     pub media: MediaView,
     pub weather: WeatherView,
     pub timer: TimerView,
@@ -79,6 +83,13 @@ impl Snapshot {
             .cloned()
             .unwrap_or_else(|| key.to_string())
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct ToastView {
+    pub app: String,
+    pub title: String,
+    pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -156,6 +167,8 @@ pub struct SettingsView {
     pub dark: bool,
     pub theme_name: String,
     pub glass: bool,
+    /// How much of the colour of the island stays over the blur, in percent.
+    pub glass_tint: u8,
     pub character: String,
     pub character_name: String,
     pub reactive: bool,
