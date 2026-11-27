@@ -1,4 +1,0 @@
-﻿BitLocker C:: Status=FullyDecrypted Protection=Off Enc%=0
---- Secure Boot / LabConfig ---
-SecureBoot=1
-LabConfig exists: False
